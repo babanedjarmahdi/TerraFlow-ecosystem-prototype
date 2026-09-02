@@ -27,7 +27,7 @@ app.use(express.static(path.join(ROOT, 'apps', 'web', 'public'), { index: false 
 
 // ── Passcode authentication (simple shared office code) ──
 
-let PASSCODE = 'terraflow2026';
+let PASSCODE = '2026';
 const SESSION_TOKENS = new Set();
 const TOKEN_TTL = 1000 * 60 * 60 * 24 * 30; // 30 days
 

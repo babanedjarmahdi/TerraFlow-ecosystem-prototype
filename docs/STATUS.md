@@ -104,4 +104,4 @@ across re-imports, and an optional hybrid LLM review aid.
 ## 4. Security notes
 
 - `.gitignore` ignores all `data/` + `.env` — protects `llm-key`, passcode
-  `terraflow2026`, `syncKey`, and customer PII. No keys in any tracked `.js`.
+  (currently `2026`), `syncKey`, and customer PII. No keys in any tracked `.js`.

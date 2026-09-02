@@ -43,7 +43,7 @@ npm run watch               # re-run import whenever the photo folder changes
 scripts/start-tunnel.cmd    # (optional) open it to the internet via Cloudflare
 ```
 
-Login with the passcode in `data/auth.json` (default `terraflow2026`, change with
+Login with the passcode in `data/auth.json` (default `2026`, change with
 `scripts/change-passcode.cmd`).
 
 ## Safety & privacy
