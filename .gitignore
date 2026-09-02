@@ -1,0 +1,10 @@
+# Secrets & runtime state — never commit these
+node_modules/
+data/
+npm-debug.log*
+
+# API keys & auth (kept only on the local machine)
+.env
+
+# Transient command-output logs (local debug / npm install notes)
+scripts/*.txt

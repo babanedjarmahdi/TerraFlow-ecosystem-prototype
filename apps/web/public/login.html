@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>تسجيل الدخول — TerraFlow Gallery</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  :root {
+    --bg:#0a0b0f; --surface:rgba(255,255,255,0.028); --surface-2:rgba(255,255,255,0.055);
+    --border:rgba(255,255,255,0.08); --text:#f2f4f8; --text-2:#a9b0bf; --text-3:#69707f;
+    --accent:#22d3ee; --accent-2:#3b82f6; --error:#f87171;
+    --grad:linear-gradient(135deg,#22d3ee,#3b82f6);
+  }
+  body {
+    font-family: 'Segoe UI', Tahoma, 'Inter', system-ui, sans-serif;
+    background:
+      radial-gradient(900px 600px at 85% -10%, rgba(59,130,246,0.14), transparent 60%),
+      radial-gradient(700px 500px at -10% 110%, rgba(34,211,238,0.10), transparent 55%),
+      var(--bg);
+    min-height:100vh; display:flex; align-items:center; justify-content:center;
+    direction:rtl; color:var(--text); -webkit-font-smoothing:antialiased;
+  }
+  .login-box {
+    width:100%; max-width:380px; padding:40px 36px; border-radius:16px;
+    background:var(--surface); border:1px solid var(--border);
+    backdrop-filter:blur(14px); text-align:center;
+    box-shadow:0 30px 80px rgba(0,0,0,0.5);
+  }
+  .logo { width:64px; height:64px; margin:0 auto 18px; filter:drop-shadow(0 8px 24px rgba(34,211,238,0.25)); }
+  h1 { font-size:20px; font-weight:600; letter-spacing:-0.01em; }
+  .grad { background:var(--grad); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  p.sub { font-size:13px; color:var(--text-2); margin:6px 0 28px; }
+  input[type=password] {
+    width:100%; padding:13px 16px; border:1px solid var(--border); border-radius:10px;
+    font-size:16px; text-align:center; outline:none; font-family:inherit; direction:ltr;
+    background:var(--surface-2); color:var(--text);
+    transition:border .2s, box-shadow .2s;
+  }
+  input[type=password]:focus { border-color:var(--accent); box-shadow:0 0 0 3px rgba(34,211,238,0.15); }
+  button {
+    width:100%; margin-top:16px; padding:13px; border:none; border-radius:10px;
+    background:var(--grad); color:#04121a; font-size:15px; font-weight:700; cursor:pointer;
+    font-family:inherit; transition:filter .2s, transform .05s;
+  }
+  button:hover { filter:brightness(1.08); }
+  button:active { transform:translateY(1px); }
+  button:disabled { opacity:0.6; cursor:wait; }
+  .error { color:var(--error); font-size:13px; margin-top:12px; min-height:18px; }
+  .foot { margin-top:26px; font-size:11px; color:var(--text-3); }
+</style>
+</head>
+<body>
+  <div class="login-box">
+    <svg class="logo" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="tf-g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/>
+        </linearGradient>
+        <radialGradient id="tf-tile" cx="0.5" cy="0.35" r="0.75">
+          <stop stop-color="#16283a"/><stop offset="1" stop-color="#0b111c"/>
+        </radialGradient>
+      </defs>
+      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#tf-tile)" stroke="url(#tf-g)" strokeOpacity="0.55" strokeWidth="2"/>
+      <ellipse cx="32" cy="24" rx="20" ry="12" fill="url(#tf-g)" fillOpacity="0.05"/>
+      <path d="M22 20v24" stroke="url(#tf-g)" strokeWidth="4" strokeLinecap="round"/>
+      <path d="M22 22l14 12-14 12" stroke="url(#tf-g)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
+      <circle cx="42" cy="22" r="3.4" fill="url(#tf-g)"/>
+      <circle cx="42" cy="42" r="3.4" fill="url(#tf-g)"/>
+    </svg>
+    <h1><span class="grad">TerraFlow</span> Gallery</h1>
+    <p class="sub">معرض العقارات الداخلي — أدخل الرمز للدخول</p>
+    <input type="password" id="passcode" placeholder="الرمز" autofocus>
+    <button id="loginBtn">دخول</button>
+    <div class="error" id="error"></div>
+    <div class="foot">TerraFlow · داخلي للاستخدام فقط</div>
+  </div>
+<script>
+  const input = document.getElementById('passcode');
+  const btn = document.getElementById('loginBtn');
+  const err = document.getElementById('error');
+
+  async function login() {
+    const code = input.value.trim();
+    if (!code) { err.textContent = 'أدخل الرمز'; return; }
+    btn.disabled = true; err.textContent = '';
+    try {
+      const r = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: code })
+      });
+      if (r.ok) { window.location.href = '/'; }
+      else { err.textContent = 'الرمز غير صحيح'; input.value = ''; input.focus(); }
+    } catch (e) { err.textContent = 'خطأ في الاتصال'; }
+    btn.disabled = false;
+  }
+
+  btn.addEventListener('click', login);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
+</script>
+</body>
+</html>

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TerraFlow Gallery</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='64' y2='64'%3E%3Cstop stop-color='%2322d3ee'/%3E%3Cstop offset='1' stop-color='%233b82f6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='2' y='2' width='60' height='60' rx='16' fill='%230b111c' stroke='url(%23g)' stroke-width='3'/%3E%3Cpath d='M22 20v24' stroke='url(%23g)' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M22 22l14 12-14 12' stroke='url(%23g)' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+
+  <header>
+    <div class="header-top">
+      <div class="brand">
+        <svg class="brand-logo" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="tf-h" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="60" height="60" rx="16" fill="rgba(34,211,238,0.06)" stroke="url(#tf-h)" strokeOpacity="0.55" strokeWidth="2"/>
+          <path d="M22 20v24" stroke="url(#tf-h)" strokeWidth="4" strokeLinecap="round"/>
+          <path d="M22 22l14 12-14 12" stroke="url(#tf-h)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
+          <circle cx="42" cy="22" r="3.2" fill="url(#tf-h)"/>
+          <circle cx="42" cy="42" r="3.2" fill="url(#tf-h)"/>
+        </svg>
+        <div>
+          <h1>TerraFlow <span class="grad">Gallery</span></h1>
+          <span class="subtitle" id="stats">—</span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button class="btn btn-primary" onclick="openAddProperty()">＋ إضافة عقار</button>
+      </div>
+    </div>
+    <div class="search-bar">
+      <span class="search-icon">🔍</span>
+      <input type="search" id="searchInput" placeholder="ابحث عن عقار... (الاسم، الموقع، النوع، المالك)" autocomplete="off">
+      <kbd class="search-kbd">Ctrl+K</kbd>
+    </div>
+  </header>
+
+  <nav id="typeFilters"></nav>
+
+  <nav id="branchFilters" class="branch-filters" style="display:none"></nav>
+
+  <main id="gallery">
+    <div class="loading">جاري التحميل...</div>
+  </main>
+
+  <!-- Property Detail Modal -->
+  <div id="modal" class="modal hidden">
+    <div class="modal-backdrop" onclick="closeModal()"></div>
+    <div class="modal-content" id="modalContent">
+      <button class="modal-close" onclick="closeModal()" title="إغلاق">✕</button>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Folder Picker Modal (manual photo assignment) -->
+  <div id="folderPicker" class="modal hidden">
+    <div class="modal-backdrop" onclick="closeFolderPicker()"></div>
+    <div class="modal-content">
+      <button class="modal-close" onclick="closeFolderPicker()" title="إغلاق">✕</button>
+      <div id="folderPickerBody"></div>
+    </div>
+  </div>
+
+  <!-- Add Property Modal -->
+  <div id="addModal" class="modal hidden">
+    <div class="modal-backdrop" onclick="closeAddProperty()"></div>
+    <div class="modal-content modal-wide">
+      <button class="modal-close" onclick="closeAddProperty()" title="إغلاق">✕</button>
+      <div id="addModalBody"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

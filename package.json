@@ -1,0 +1,24 @@
+{
+  "name": "terraflow-gallery",
+  "version": "0.2.0",
+  "private": true,
+  "description": "TerraFlow Gallery — internal real-estate photo gallery + Excel import with name-first folder matching",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "start": "node apps/api/src/server.js",
+    "api": "node apps/api/src/server.js",
+    "import": "node packages/ingest/src/index.js",
+    "watch": "node packages/ingest/src/index.js --watch",
+    "check": "node --check apps/api/src/server.js && node --check packages/ingest/src/index.js && node --check packages/ai/src/index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.0",
+    "sharp": "^0.35.4",
+    "xlsx": "^0.18.5"
+  }
+}

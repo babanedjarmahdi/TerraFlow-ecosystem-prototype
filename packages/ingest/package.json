@@ -1,0 +1,10 @@
+{
+  "name": "@terraflow/ingest",
+  "version": "0.2.0",
+  "private": true,
+  "description": "TerraFlow Gallery — Excel -> properties.json import + name-first photo-folder matcher",
+  "main": "src/index.js",
+  "bin": {
+    "tg-import": "src/index.js"
+  }
+}
