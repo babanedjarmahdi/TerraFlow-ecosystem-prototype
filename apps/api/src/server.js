@@ -342,6 +342,76 @@ function mimeFor(filePath) {
   }[ext] || 'application/octet-stream';
 }
 
+// ── Minimal multipart/form-data parser ─────────────────
+// Self-contained so we don't pull in multer/busboy. Reads the raw streaming body,
+// walks the parts and extracts the file fields. Returns { files: [ { field, filename, buffer, mime } ], fields: {} }
+const MAX_UPLOAD_BYTES = 250 * 1024 * 1024; // 250 MB per request
+
+function parseMultipart(req, maxBytes = MAX_UPLOAD_BYTES) {
+  return new Promise((resolve, reject) => {
+    const ctype = req.headers['content-type'] || '';
+    const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(ctype);
+    if (!m || !ctype.includes('multipart/form-data')) {
+      return reject(new Error('not multipart/form-data'));
+    }
+    const boundary = '--' + (m[1] || m[2]);
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > maxBytes) {
+        reject(new Error('upload too large'));
+        req.removeAllListeners('data');
+        req.removeAllListeners('end');
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('error', (e) => reject(e));
+    req.on('end', () => {
+      try {
+        // latin1 preserves every byte 1:1 so binary bodies survive the split.
+        const body = Buffer.concat(chunks).toString('latin1');
+        const pieces = body.split(boundary);
+        const files = [];
+        const fields = {};
+        for (let i = 1; i < pieces.length - 1; i++) { // skip preamble (0) + terminator (last)
+          const piece = pieces[i];
+          const headerEnd = piece.indexOf('\r\n\r\n');
+          if (headerEnd === -1) continue;
+          const headerBlock = piece.slice(0, headerEnd);
+          const nameM = /name="([^"]*)"/i.exec(headerBlock);
+          if (!nameM) continue;
+          const fileM = /filename="([^"]*)"/i.exec(headerBlock);
+          // Body is everything after the header separator; trim one trailing CRLF
+          // (that CRLF is the delimiter separating this part from the next boundary).
+          let dataStr = piece.slice(headerEnd + 4);
+          dataStr = dataStr.replace(/\r\n$/, '');
+          const dataB = Buffer.from(dataStr, 'latin1');
+          if (fileM) {
+            let filename = fileM[1].replace(/\\/g, '/').split('/').pop();
+            if (filename === 'blob' || filename === '') filename = '';
+            const mimeRaw = /content-type:\s*([^\r\n]+)/i.exec(headerBlock);
+            files.push({
+              field: nameM[1],
+              filename,
+              mime: mimeRaw ? mimeRaw[1].trim() : 'application/octet-stream',
+              buffer: dataB,
+            });
+          } else {
+            fields[nameM[1]] = dataStr;
+          }
+        }
+        resolve({ files, fields });
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.resume();
+  });
+}
+
 // ── API Routes ───────────────────────────────────────
 
 // Get all properties (auth required)
@@ -610,6 +680,80 @@ app.get('/api/photo/:propertyId', requireApiAuth, async (req, res) => {
   } catch (e) {
     return streamFile(res, filePath, mimeFor(filePath));
   }
+});
+
+// Upload photos for a property (multipart/form-data). Files are written into the
+// property's photo folder so the gallery picks them up immediately. If the property
+// has no folder yet, a dedicated folder is auto-created under the photo root.
+app.post('/api/properties/:id/photos/upload', requireApiAuth, async (req, res) => {
+  let parsed;
+  try {
+    parsed = await parseMultipart(req);
+  } catch (e) {
+    return res.status(400).json({ error: e.message });
+  }
+
+  const prop = properties.find(p => p.id === req.params.id);
+  if (!prop) return res.status(404).json({ error: 'Not found' });
+
+  // Ensure a destination folder exists for this property.
+  let dir = prop.photosDir || null;
+  if (!dir) {
+    const uploadBase = path.join(PHOTO_ROOT, '_uploads');
+    fs.mkdirSync(uploadBase, { recursive: true });
+    dir = path.join(uploadBase, String(prop.id).replace(/[^A-Za-z0-9_-]/g, '_'));
+    fs.mkdirSync(dir, { recursive: true });
+    prop.photosDir = dir;
+    prop.matchManual = true;
+    const manual = readManualMatches();
+    manual[prop.id] = dir;
+    writeManualMatches(manual);
+  }
+  const rootResolved = path.resolve(PHOTO_ROOT);
+  const dirResolved = path.resolve(dir);
+  if (!dirResolved.startsWith(rootResolved + path.sep)) {
+    return res.status(400).json({ error: 'Folder outside photo root' });
+  }
+
+  const accepted = [];
+  for (const file of parsed.files) {
+    // Only accept image files by their extension (matches IMAGE_RE / gallery filter).
+    if (!IMAGE_RE.test(file.filename) || file.buffer.length === 0) continue;
+    // Sanitize the name and avoid collisions.
+    let base = path.basename(file.filename).replace(/[^\w.\- ]+/g, '_');
+    let target = path.join(dirResolved, base);
+    if (fs.existsSync(target)) {
+      const ext = path.extname(base);
+      const name = path.basename(base, ext);
+      let n = 2;
+      while (fs.existsSync(target)) target = path.join(dirResolved, `${name} (${n++})${ext}`);
+    }
+    fs.writeFileSync(target, file.buffer);
+    accepted.push(path.basename(target));
+  }
+
+  if (accepted.length > 0) {
+    prop.updatedAt = new Date().toISOString();
+    saveProperties();
+  }
+
+  // Refresh the served photo list for this property.
+  let list = [];
+  try {
+    if (prop.photosDir && fs.existsSync(prop.photosDir)) {
+      list = fs.readdirSync(prop.photosDir)
+        .filter(f => /\.(jpg|jpeg|png|heic|webp)$/i.test(f))
+        .sort((a, b) => a.localeCompare(b, 'en'));
+    }
+  } catch (_) {}
+  appendSyncLog({
+    at: new Date().toISOString(),
+    branch: prop.branchId,
+    sourceId: prop.sourceId || prop.id,
+    action: 'photos-upload',
+    photosAdded: accepted.length,
+  });
+  res.json({ uploaded: accepted, photos: list, photosDir: prop.photosDir });
 });
 
 // Download the ORIGINAL photo (never the optimized version)

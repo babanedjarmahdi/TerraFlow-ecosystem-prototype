@@ -204,6 +204,40 @@ function closeModal() {
   editMode = false;
 }
 
+async function uploadPhotos(files) {
+  const status = document.getElementById('uploadStatus');
+  const id = currentProperty ? currentProperty.id : null;
+  if (!id || !files || files.length === 0) return;
+  const picked = Array.from(files);
+  if (status) status.textContent = `جارٍ الرفع (${picked.length})…`;
+  try {
+    const fd = new FormData();
+    picked.forEach(f => fd.append('photos', f, f.name));
+    const res = await fetch(`/api/properties/${encodeURIComponent(id)}/photos/upload`, { method: 'POST', body: fd });
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (status) { status.textContent = 'فشل الرفع'; status.style.color = 'var(--error)'; }
+      return;
+    }
+    // Refresh the in-memory photo list so the modal + gallery update.
+    try {
+      const r = await fetch(`/api/photos/${encodeURIComponent(id)}`);
+      if (r.status !== 401) currentPhotos = await r.json();
+    } catch (_) {}
+    if (status) {
+      status.textContent = (data.uploaded || []).length
+        ? `رفع ${data.uploaded.length} صور بنجاح`
+        : 'لا صور جديدة (تنسيق غير مدعوم)';
+      status.style.color = 'var(--green)';
+    }
+    renderModal();
+    if (typeof renderGallery === 'function') renderGallery();
+  } catch (e) {
+    if (status) { status.textContent = 'خطأ في الرفع'; status.style.color = 'var(--error)'; }
+  }
+}
+
 function renderModal() {
   const p = currentProperty;
   const body = document.getElementById('modalBody');
@@ -289,6 +323,10 @@ function renderModal() {
     html += `<span class="btn" style="opacity:0.7;cursor:default">📂 ${esc(p.photosDir.split('\\').pop())}</span>`;
   }
   html += '<span class="btn" style="cursor:pointer" onclick="openFolderPicker()">📁 إسناد/تغيير مجلد</span>';
+  html += `
+    <span class="btn" style="cursor:pointer" onclick="document.getElementById('photoUpload').click()">⬆️ رفع صور</span>
+    <input type="file" id="photoUpload" accept="image/*" multiple style="display:none" onchange="uploadPhotos(this.files)">
+    <span id="uploadStatus" class="upload-status"></span>`;
   html += '</div>';
 
   html += '</div>'; // modal-info

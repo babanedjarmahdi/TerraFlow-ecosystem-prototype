@@ -754,6 +754,14 @@ header {
   margin-top: 20px;
 }
 
+.upload-status {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--green);
+  align-self: center;
+  min-height: 1em;
+}
+
 .btn {
   padding: 8px 16px;
   border-radius: var(--radius-sm);

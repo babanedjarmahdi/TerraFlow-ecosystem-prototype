@@ -28,7 +28,7 @@ apps/api/            Express REST API + session auth (thin adapter)
 apps/web/            Static frontend (HTML/CSS/JS, RTL Arabic) served by the API
 packages/ai/         Hybrid LLM second-opinion layer (opencode inference, cached, capped)
 packages/ingest/     Excel -> properties.json import + name-first photo-folder matcher
-scripts/             .cmd helpers (start, tunnel, show-url, change-passcode)
+scripts/             .cmd helpers (start, tunnel, show-url, change-passcode) + autostart watchdogs
 data/                Runtime state (properties, auth, overrides …) — git-ignored
 docs/                Architecture, data model, API reference
 ```
@@ -45,6 +45,23 @@ scripts/start-tunnel.cmd    # (optional) open it to the internet via Cloudflare
 
 Login with the passcode in `data/auth.json` (default `2026`, change with
 `scripts/change-passcode.cmd`).
+
+## Auto-start (runs on every Windows logon)
+
+TerraFlow Gallery starts itself each time the PC logs in so it is **always running** —
+the gallery server (`:3001`), the public Cloudflare tunnel, and the Excel/photo import
+watcher each run under a light **watchdog** that restarts them if they ever crash.
+
+- Launchers are places in your startup folder:
+  `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\TFGallery-*.cmd`
+- Each launcher runs a hidden PowerShell watchdog in `scripts/autostart/`:
+  `server.ps1`, `tunnel.ps1`, `import-watch.ps1`.
+- Watchdog logs are written to `data/*-auto.log`;
+  the tunnel URL appears in `data/tunnel-url.txt`.
+
+To **stop/disble** auto-start: delete the three `TFGallery-*.cmd` files from your
+Startup folder (or remove their check from startup). To start everything manually at
+any time, run the three `.cmd` launchers, or `scripts/start.cmd` + `start-tunnel.cmd`.
 
 ## Safety & privacy
 
