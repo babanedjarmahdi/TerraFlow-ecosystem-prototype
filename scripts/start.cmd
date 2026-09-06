@@ -20,7 +20,8 @@ echo.
 echo ============================================================
 echo   TerraFlow Gallery is running.
 echo   Local:    http://localhost:3001   (login: data\auth.json)
-echo   Public:   run start-tunnel.cmd to open it to the internet
+echo   Public:   https://prologue-traffic-refinish.ngrok-free.dev
+echo             (auto-tunnel; verify with show-url.cmd)
 echo ============================================================
 echo.
 pause

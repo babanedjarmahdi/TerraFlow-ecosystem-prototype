@@ -7,16 +7,16 @@
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
   :root {
-    --bg:#0a0b0f; --surface:rgba(255,255,255,0.028); --surface-2:rgba(255,255,255,0.055);
-    --border:rgba(255,255,255,0.08); --text:#f2f4f8; --text-2:#a9b0bf; --text-3:#69707f;
-    --accent:#22d3ee; --accent-2:#3b82f6; --error:#f87171;
-    --grad:linear-gradient(135deg,#22d3ee,#3b82f6);
+    --bg:#0a0d14; --surface:rgba(255,255,255,0.03); --surface-2:rgba(255,255,255,0.06);
+    --border:rgba(255,255,255,0.08); --text:#eef2f8; --text-2:#a7b0c2; --text-3:#6b7486;
+    --accent:#2dd4bf; --accent-2:#38bdf8; --error:#f87171;
+    --grad:linear-gradient(135deg,#2dd4bf,#38bdf8);
   }
   body {
     font-family: 'Segoe UI', Tahoma, 'Inter', system-ui, sans-serif;
     background:
-      radial-gradient(900px 600px at 85% -10%, rgba(59,130,246,0.14), transparent 60%),
-      radial-gradient(700px 500px at -10% 110%, rgba(34,211,238,0.10), transparent 55%),
+      radial-gradient(900px 600px at 85% -10%, rgba(56,189,248,0.12), transparent 60%),
+      radial-gradient(700px 500px at -10% 110%, rgba(45,212,191,0.09), transparent 55%),
       var(--bg);
     min-height:100vh; display:flex; align-items:center; justify-content:center;
     direction:rtl; color:var(--text); -webkit-font-smoothing:antialiased;
@@ -27,7 +27,7 @@
     backdrop-filter:blur(14px); text-align:center;
     box-shadow:0 30px 80px rgba(0,0,0,0.5);
   }
-  .logo { width:64px; height:64px; margin:0 auto 18px; filter:drop-shadow(0 8px 24px rgba(34,211,238,0.25)); }
+  .logo { width:64px; height:64px; margin:0 auto 18px; filter:drop-shadow(0 8px 24px rgba(45,212,191,0.22)); }
   h1 { font-size:20px; font-weight:600; letter-spacing:-0.01em; }
   .grad { background:var(--grad); -webkit-background-clip:text; background-clip:text; color:transparent; }
   p.sub { font-size:13px; color:var(--text-2); margin:6px 0 28px; }
@@ -37,7 +37,7 @@
     background:var(--surface-2); color:var(--text);
     transition:border .2s, box-shadow .2s;
   }
-  input[type=password]:focus { border-color:var(--accent); box-shadow:0 0 0 3px rgba(34,211,238,0.15); }
+  input[type=password]:focus { border-color:var(--accent); box-shadow:0 0 0 3px rgba(45,212,191,0.15); }
   button {
     width:100%; margin-top:16px; padding:13px; border:none; border-radius:10px;
     background:var(--grad); color:#04121a; font-size:15px; font-weight:700; cursor:pointer;
@@ -54,19 +54,17 @@
   <div class="login-box">
     <svg class="logo" viewBox="0 0 64 64" fill="none" aria-hidden="true">
       <defs>
-        <linearGradient id="tf-g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-          <stop stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/>
+        <linearGradient id="tf-g" x1="8" y1="60" x2="56" y2="4" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#2dd4bf"/><stop offset="0.55" stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/>
         </linearGradient>
-        <radialGradient id="tf-tile" cx="0.5" cy="0.35" r="0.75">
-          <stop stop-color="#16283a"/><stop offset="1" stop-color="#0b111c"/>
+        <radialGradient id="tf-tile" cx="0.5" cy="0.32" r="0.8">
+          <stop stop-color="#141c2e"/><stop offset="1" stop-color="#0a0d14"/>
         </radialGradient>
       </defs>
-      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#tf-tile)" stroke="url(#tf-g)" strokeOpacity="0.55" strokeWidth="2"/>
-      <ellipse cx="32" cy="24" rx="20" ry="12" fill="url(#tf-g)" fillOpacity="0.05"/>
-      <path d="M22 20v24" stroke="url(#tf-g)" strokeWidth="4" strokeLinecap="round"/>
-      <path d="M22 22l14 12-14 12" stroke="url(#tf-g)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
-      <circle cx="42" cy="22" r="3.4" fill="url(#tf-g)"/>
-      <circle cx="42" cy="42" r="3.4" fill="url(#tf-g)"/>
+      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#tf-tile)" stroke="url(#tf-g)" strokeOpacity="0.5" strokeWidth="2"/>
+      <path d="M15 29 32 16 49 29" stroke="url(#tf-g)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
+      <path d="M20 27v19h24V27" stroke="url(#tf-g)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
+      <rect x="27" y="34" width="10" height="12" rx="2" fill="url(#tf-g)"/>
     </svg>
     <h1><span class="grad">TerraFlow</span> Gallery</h1>
     <p class="sub">معرض العقارات الداخلي — أدخل الرمز للدخول</p>

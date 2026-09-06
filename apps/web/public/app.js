@@ -13,7 +13,13 @@ let currentPhotos = [];
 let editMode = false;
 let searchDebounce = null;
 let addPropertyFolder = null;   // folder chosen for a NEW property (null = none)
+let addPropertyFiles = null;    // photos picked for a NEW property (null = none)
+let addFormStatus = 'متوفر';     // availability chosen in the add-property form
+let activeStatus = 'all';
 let _pickerContext = 'property'; // 'property' → assign to currentProperty; 'add' → pick for new property
+let _busy = false;              // guards against double-submits
+
+const AVAILABILITY_STATUSES = ['متوفر', 'محجوز', 'مباع', 'للإيجار', 'مؤرشف'];
 
 // ── Init ──────────────────────────────────────────
 
@@ -30,6 +36,7 @@ async function init() {
     await loadBranches();
     buildFilters();
     buildBranchFilters();
+    buildStatusFilters();
     renderGallery();
     setupSearch();
     setupKeyboard();
@@ -84,6 +91,30 @@ function setBranch(branchId) {
   doFilter();
 }
 
+// ── Status Filters ──────────────────────────────
+
+function buildStatusFilters() {
+  const counts = {};
+  properties.forEach(p => { counts[p.status] = (counts[p.status] || 0) + 1; });
+  const nav = document.getElementById('statusFilters');
+  const known = AVAILABILITY_STATUSES.concat(Object.keys(counts).filter(s => !AVAILABILITY_STATUSES.includes(s)));
+
+  let html = `<button class="filter-btn ${activeStatus === 'all' ? 'active' : ''}" data-status="all" onclick="setStatus('all')">الكل <span class="filter-count">${properties.length}</span></button>`;
+  known.forEach(s => {
+    if (!counts[s]) return;
+    html += `<button class="filter-btn ${activeStatus === s ? 'active' : ''}" data-status="${escAttr(s)}" onclick="setStatus('${escAttr(s)}')">${esc(s)} <span class="filter-count">${counts[s]}</span></button>`;
+  });
+  nav.innerHTML = html;
+}
+
+function setStatus(status) {
+  activeStatus = status;
+  document.querySelectorAll('#statusFilters .filter-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.status === status);
+  });
+  doFilter();
+}
+
 // ── Type Filters ──────────────────────────────────
 
 function buildFilters() {
@@ -126,6 +157,7 @@ function doFilter() {
   filtered = properties.filter(p => {
     if (activeBranch !== 'all' && p.branchId !== activeBranch) return false;
     if (activeType !== 'all' && p.type !== activeType) return false;
+    if (activeStatus !== 'all' && p.status !== activeStatus) return false;
     if (!q) return true;
     const fields = [p.id, p.type, p.status, p.location, p.owner, p.seller, p.priceOriginal, p.notes, p.description, String(p.area || '')];
     return fields.some(f => f && f.toLowerCase().includes(q));
@@ -284,7 +316,7 @@ function renderModal() {
   html += infoItem('النوع', p.type);
   if (p.area) html += infoItem('المساحة', p.area + ' م²');
   html += infoItem('السعر', formatPrice(p), 'price');
-  html += infoItem('الحالة', p.status);
+  html += renderQuickStatus(p);
   if (p.location) html += infoItem('الموقع', p.location);
   if (p.owner) html += infoItem('المالك', p.owner);
   if (p.seller) html += infoItem('البائع', p.seller);
@@ -376,7 +408,12 @@ function renderEditForm(p) {
   html += `<h3 class="edit-heading">✏️ تعديل العقار — ${esc(p.id)}</h3>`;
   html += '<div class="edit-grid">';
   html += editField('النوع', 'type', p.type);
-  html += editField('الحالة', 'status', p.status);
+  html += `
+    <label class="edit-field" style="grid-column:1/-1">
+      <span class="edit-label">الحالة</span>
+      ${renderStatusSeg(p.status, 'setEditStatus')}
+      <input type="hidden" name="status" value="${escAttr(p.status)}">
+    </label>`;
   html += editField('الموقع', 'location', p.location);
   html += editField('المساحة (م²)', 'area', p.area, { type: 'number' });
   html += editField('السعر الأصلي', 'priceOriginal', p.priceOriginal);
@@ -401,6 +438,12 @@ function renderEditForm(p) {
     </div>`;
   html += '</div>';
   return html;
+}
+
+function setEditStatus(st) {
+  const hidden = document.querySelector('.edit-form input[name="status"]');
+  if (hidden) hidden.value = st;
+  document.querySelectorAll('.edit-form .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.status === st));
 }
 
 async function saveEdit() {
@@ -434,9 +477,62 @@ async function saveEdit() {
     editMode = false;
     renderModal();
     renderGallery();
+    buildStatusFilters();
     toast('✅ تم حفظ التعديلات');
   } catch (e) {
     toast('❌ خطأ في الحفظ');
+  }
+}
+
+// ── Availability Switch (shared) ─────────────────
+
+function renderStatusSeg(current, prefix, extra = '') {
+  let html = `<div class="seg"${extra}>`;
+  for (const st of AVAILABILITY_STATUSES) {
+    const sel = st === current ? ' active' : '';
+    html += `<button type="button" class="seg-btn${sel}" data-status="${st}" onclick="${prefix}('${escAttr(st)}')">${st}</button>`;
+  }
+  return html + '</div>';
+}
+
+function toggleSeg(parentSel, st) {
+  document.querySelectorAll(`${parentSel} .seg-btn`).forEach(b => b.classList.toggle('active', b.dataset.status === st));
+}
+
+// Quick availability switch in the property info view.
+function renderQuickStatus(p) {
+  return `
+    <div class="info-item" style="grid-column:1/-1">
+      <div class="info-label">الحالة — تبديل سريع</div>
+      ${renderStatusSeg(p.status, 'quickStatus', '')}
+    </div>`;
+}
+
+async function quickStatus(st) {
+  const p = currentProperty;
+  if (!p) return;
+  const prev = p.status;
+  p.status = st;
+  toggleSeg('#modalBody', st);
+  try {
+    const res = await fetch(`/api/properties/${encodeURIComponent(p.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: st }),
+    });
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    if (!res.ok) throw new Error('fail');
+    const saved = await res.json();
+    const idx = properties.findIndex(x => x.id === saved.id);
+    if (idx !== -1) properties[idx] = saved;
+    currentProperty = saved;
+    buildStatusFilters();
+    renderGallery();
+    toast(`✅ تم تحديث الحالة إلى ${st}`);
+  } catch (e) {
+    p.status = prev;
+    renderModal();
+    toast('❌ خطأ في تحديث الحالة');
   }
 }
 
@@ -458,8 +554,33 @@ function addField(label, name, value, opts = {}) {
     </label>`;
 }
 
+function renderAddPhotoDrop() {
+  return `
+    <div style="grid-column:1/-1">
+      <input type="file" id="addPhotoInput" accept="image/*" multiple style="display:none" onchange="onAddPhotoChange(this.files)">
+      <div class="add-photo-drop${addPropertyFiles && addPropertyFiles.length ? ' has-files' : ''}" onclick="document.getElementById('addPhotoInput').click()">
+        ${addPropertyFiles && addPropertyFiles.length
+          ? `🖼️ ${addPropertyFiles.length} ${addPropertyFiles.length === 1 ? 'صورة' : 'صور'} جاهزة للرفع — اضغط للإضافة أو التغيير`
+          : '🖼️ اضغط لإضافة صور للعقار (اختياري)'}
+      </div>
+    </div>`;
+}
+
+function onAddPhotoChange(files) {
+  addPropertyFiles = files && files.length ? Array.from(files) : null;
+  const wrap = document.querySelector('#addModalBody .add-photo-drop');
+  if (!wrap) return;
+  const n = addPropertyFiles ? addPropertyFiles.length : 0;
+  wrap.classList.toggle('has-files', n > 0);
+  wrap.textContent = n > 0
+    ? `🖼️ ${n} ${n === 1 ? 'صورة' : 'صور'} جاهزة للرفع — اضغط للإضافة أو التغيير`
+    : '🖼️ اضغط لإضافة صور للعقار (اختياري)';
+}
+
 function openAddProperty() {
   addPropertyFolder = null; // reset previous choice
+  addPropertyFiles = null;  // reset previous photos
+  addFormStatus = 'متوفر';
   const modal = document.getElementById('addModal');
   const body = document.getElementById('addModalBody');
   body.innerHTML = `
@@ -472,7 +593,10 @@ function openAddProperty() {
     <div class="edit-form" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;max-height:60vh;overflow:auto">
       ${addField('النوع *', 'type', '', { placeholder: 'منزل / أرض / فيلا / شقة ...' })}
       ${addField('المالك *', 'owner', '', { placeholder: 'اسم المالك' })}
-      ${addField('حالة العقار', 'status', 'متوفر')}
+      <label class="edit-field">
+        <span class="edit-label">الحالة</span>
+        ${renderStatusSeg(addFormStatus, 'setAddStatus')}
+      </label>
       ${addField('المساحة (م²)', 'area', '')}
       ${addField('الموقع', 'location', '')}
       ${addField('الهاتف', 'phone', '')}
@@ -485,20 +609,29 @@ function openAddProperty() {
           <button type="button" class="btn btn-primary" style="white-space:nowrap" onclick="openAddFolderPicker()">اختر مجلد</button>
         </div>
       </label>
+      ${renderAddPhotoDrop()}
       ${addField('الملاحظات', 'notes', '', { type: 'textarea', rows: 3, full: true })}
     </div>
     <div class="edit-actions">
-      <button class="btn btn-primary" onclick="submitAddProperty()">💾 إضافة العقار</button>
+      <button class="btn btn-primary" id="addSubmitBtn" onclick="submitAddProperty()">💾 إضافة العقار</button>
       <button class="btn btn-edit" onclick="closeAddProperty()">✕ إلغاء</button>
     </div>`;
   modal.classList.remove('hidden');
 }
 
+function setAddStatus(st) {
+  addFormStatus = st;
+  toggleSeg('#addModalBody', st);
+}
+
 function closeAddProperty() {
   document.getElementById('addModal').classList.add('hidden');
+  addPropertyFolder = null;
+  addPropertyFiles = null;
 }
 
 async function submitAddProperty() {
+  if (_busy) return;
   const form = document.querySelector('#addModal .edit-form');
   const data = {};
   form.querySelectorAll('[name]').forEach(el => {
@@ -515,6 +648,11 @@ async function submitAddProperty() {
     return;
   }
   if (addPropertyFolder) data.photosDir = addPropertyFolder;
+  data.status = addFormStatus || data.status || 'متوفر';
+
+  _busy = true;
+  const btn = document.getElementById('addSubmitBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ جارٍ الإضافة...'; }
   try {
     const res = await fetch('/api/properties', {
       method: 'POST',
@@ -525,14 +663,34 @@ async function submitAddProperty() {
     if (!res.ok) throw new Error('create failed');
     const created = await res.json();
     properties.push(created);
+
+    // Upload any photos picked in the add-modal right after creation.
+    if (addPropertyFiles && addPropertyFiles.length) {
+      toast('⏳ جارٍ رفع الصور...');
+      try {
+        const fd = new FormData();
+        addPropertyFiles.forEach(f => fd.append('photos', f, f.name));
+        const upRes = await fetch(`/api/properties/${encodeURIComponent(created.id)}/photos/upload`, { method: 'POST', body: fd });
+        if (upRes.status === 401) { window.location.href = '/login'; return; }
+        if (upRes.ok) {
+          const up = await upRes.json();
+          if (up.photosDir) created.photosDir = up.photosDir;
+        }
+      } catch (e) { /* photos are optional */ }
+    }
+
     closeAddProperty();
     buildFilters();
     buildBranchFilters();
+    buildStatusFilters();
     renderGallery();
     openProperty(created.id);
-    toast(`✅ تمت إضافة العقار ${created.id}`);
+    toast(`✅ تمت إضافة العقار ${created.id}${addPropertyFiles && addPropertyFiles.length ? ' مع صوره' : ''}`);
   } catch (e) {
     toast('❌ خطأ في إضافة العقار');
+  } finally {
+    _busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = '💾 إضافة العقار'; }
   }
 }
 
@@ -826,8 +984,12 @@ function setupKeyboard() {
       e.preventDefault();
       document.getElementById('searchInput').focus();
     }
-    // Escape → close modal
+    // Escape → close the top-most open modal
     if (e.key === 'Escape') {
+      const add = document.getElementById('addModal');
+      const picker = document.getElementById('folderPicker');
+      if (add && !add.classList.contains('hidden')) { closeAddProperty(); return; }
+      if (picker && !picker.classList.contains('hidden')) { closeFolderPicker(); return; }
       closeModal();
     }
     // Arrow keys in modal

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TerraFlow Gallery</title>
   <link rel="stylesheet" href="style.css">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='64' y2='64'%3E%3Cstop stop-color='%2322d3ee'/%3E%3Cstop offset='1' stop-color='%233b82f6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='2' y='2' width='60' height='60' rx='16' fill='%230b111c' stroke='url(%23g)' stroke-width='3'/%3E%3Cpath d='M22 20v24' stroke='url(%23g)' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M22 22l14 12-14 12' stroke='url(%23g)' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 </head>
 <body>
 
@@ -14,15 +14,14 @@
       <div class="brand">
         <svg class="brand-logo" viewBox="0 0 64 64" fill="none" aria-hidden="true">
           <defs>
-            <linearGradient id="tf-h" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-              <stop stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/>
+            <linearGradient id="tf-h" x1="8" y1="60" x2="56" y2="4" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#2dd4bf"/><stop offset="0.55" stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/>
             </linearGradient>
           </defs>
-          <rect x="2" y="2" width="60" height="60" rx="16" fill="rgba(34,211,238,0.06)" stroke="url(#tf-h)" strokeOpacity="0.55" strokeWidth="2"/>
-          <path d="M22 20v24" stroke="url(#tf-h)" strokeWidth="4" strokeLinecap="round"/>
-          <path d="M22 22l14 12-14 12" stroke="url(#tf-h)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
-          <circle cx="42" cy="22" r="3.2" fill="url(#tf-h)"/>
-          <circle cx="42" cy="42" r="3.2" fill="url(#tf-h)"/>
+          <rect x="2" y="2" width="60" height="60" rx="16" fill="rgba(45,212,191,0.05)" stroke="url(#tf-h)" strokeOpacity="0.5" strokeWidth="2"/>
+          <path d="M15 29 32 16 49 29" stroke="url(#tf-h)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
+          <path d="M20 27v19h24V27" stroke="url(#tf-h)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
+          <rect x="27" y="34" width="10" height="12" rx="2" fill="url(#tf-h)"/>
         </svg>
         <div>
           <h1>TerraFlow <span class="grad">Gallery</span></h1>
@@ -43,6 +42,8 @@
   <nav id="typeFilters"></nav>
 
   <nav id="branchFilters" class="branch-filters" style="display:none"></nav>
+
+  <nav id="statusFilters" class="status-filters"></nav>
 
   <main id="gallery">
     <div class="loading">جاري التحميل...</div>
@@ -74,6 +75,11 @@
       <div id="addModalBody"></div>
     </div>
   </div>
+
+  <!-- Add property from anywhere -->
+  <button class="fab" id="fabAdd" onclick="openAddProperty()" title="إضافة عقار من أي مكان" aria-label="إضافة عقار">
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
+  </button>
 
   <script src="app.js"></script>
 </body>
