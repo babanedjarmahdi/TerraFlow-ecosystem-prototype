@@ -11,7 +11,7 @@ if "%NEWCODE%"=="" (
   pause
   exit /b
 )
-powershell -NoProfile -Command "$c=@{passcode='%NEWCODE%'}; $c | ConvertTo-Json | Set-Content -Path 'data\auth.json' -Encoding utf8"
+powershell -NoProfile -Command "$p='data\auth.json'; $j=if(Test-Path $p){Get-Content $p -Raw|ConvertFrom-Json}else{@{}}; $o=@{}; foreach($k in @('passcode','syncKey')){ $v=$j.PSObject.Properties[$k].Value; if($null -ne $v){$o[$k]=$v} }; $o['passcode']='%NEWCODE%'; if(-not $o['syncKey']){ $o['syncKey']=[guid]::NewGuid().ToString('N') }; [PSCustomObject]$o|ConvertTo-Json|Set-Content -Path $p -Encoding utf8"
 echo.
 echo  Passcode updated. Restart the server (start.cmd) for it to take effect.
 echo.

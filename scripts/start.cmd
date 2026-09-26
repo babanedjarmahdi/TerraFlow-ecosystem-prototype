@@ -20,8 +20,8 @@ echo.
 echo ============================================================
 echo   TerraFlow Gallery is running.
 echo   Local:    http://localhost:3001   (login: data\auth.json)
-echo   Public:   https://prologue-traffic-refinish.ngrok-free.dev
-echo             (auto-tunnel; verify with show-url.cmd)
+echo   Public:   https://novel-recruiting-suspended-assumed.trycloudflare.com
+echo             (Cloudflare tunnel - use if ngrok shows ERR_NGROK_725)
 echo ============================================================
 echo.
 pause

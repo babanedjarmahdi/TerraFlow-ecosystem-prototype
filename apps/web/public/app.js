@@ -5,21 +5,32 @@ let branches = [];
 let branchNames = {};
 let filtered = [];
 let activeType = 'all';
-let activeBranch = 'all';
 let searchQuery = '';
+let priceMin = null;
+let priceMax = null;
 let currentProperty = null;
 let currentPhotoIndex = 0;
 let currentPhotos = [];
 let editMode = false;
 let searchDebounce = null;
+let priceDebounce = null;
 let addPropertyFolder = null;   // folder chosen for a NEW property (null = none)
 let addPropertyFiles = null;    // photos picked for a NEW property (null = none)
 let addFormStatus = 'متوفر';     // availability chosen in the add-property form
-let activeStatus = 'all';
 let _pickerContext = 'property'; // 'property' → assign to currentProperty; 'add' → pick for new property
 let _busy = false;              // guards against double-submits
+let selectMode = false;
+let selected = new Set();
+let _foldersCache = null;
+let _shareMenu = null;
 
 const AVAILABILITY_STATUSES = ['متوفر', 'محجوز', 'مباع', 'للإيجار', 'مؤرشف'];
+const SYNC_MS = 30000;
+
+// GALLERY_PUBLIC_URL is injected by the server on the authed landing page. The
+// raw static file keeps a placeholder so the app falls back to same-origin.
+const _ph = String(window.GALLERY_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+const GALLERY_BASE = (_ph && _ph !== '__GALLERY_PUBLIC_URL__') ? _ph : '';
 
 // ── Init ──────────────────────────────────────────
 
@@ -35,11 +46,11 @@ async function init() {
     filtered = [...properties];
     await loadBranches();
     buildFilters();
-    buildBranchFilters();
-    buildStatusFilters();
-    renderGallery();
+    setupPriceFilters();
     setupSearch();
     setupKeyboard();
+    renderGallery();
+    startSync();
   } catch (e) {
     document.getElementById('gallery').innerHTML =
       '<div class="no-results"><span class="emoji">⚠️</span>لا يمكن تحميل البيانات</div>';
@@ -50,99 +61,88 @@ async function loadBranches() {
   branchNames = {};
   try {
     const res = await fetch('/api/branches');
-    if (res.ok) {
-      branches = await res.json();
-      branches.forEach(b => { branchNames[b.id] = b.name; });
-    }
+    if (res.ok) branches = await res.json();
   } catch (_) {}
   // Fill from properties as a fallback
   properties.forEach(p => {
     if (p.branchId && !branchNames[p.branchId]) branchNames[p.branchId] = p.branchName || p.branchId;
   });
-}
-
-// ── Branch Filters ────────────────────────────────
-
-function buildBranchFilters() {
-  const ids = [...new Set(properties.map(p => p.branchId).filter(Boolean))];
-  const nav = document.getElementById('branchFilters');
-
-  if (ids.length <= 1) { nav.style.display = 'none'; return; }
-  nav.style.display = '';
-
-  let html = `<button class="filter-btn branch-btn active" data-branch="all" onclick="setBranch('all')">الكل <span class="filter-count">${properties.length}</span></button>`;
-  ids.forEach(bid => {
-    const name = branchNames[bid] || bid;
-    const count = properties.filter(p => p.branchId === bid).length;
-    html += `<button class="filter-btn branch-btn" data-branch="${esc(bid)}" onclick="setBranch('${esc(bid)}')">${esc(name)} <span class="filter-count">${count}</span></button>`;
-  });
-  nav.innerHTML = html;
-}
-
-function setBranch(branchId) {
-  activeBranch = branchId;
-  document.querySelectorAll('.branch-btn').forEach(b => {
-    b.classList.toggle('active', b.dataset.branch === branchId);
-  });
-  if (branchId !== 'all') activeType = 'all'; // branch change resets type to match both bars
-  document.querySelectorAll('#typeFilters .filter-btn').forEach(b => {
-    b.classList.toggle('active', b.dataset.type === activeType);
-  });
-  doFilter();
-}
-
-// ── Status Filters ──────────────────────────────
-
-function buildStatusFilters() {
-  const counts = {};
-  properties.forEach(p => { counts[p.status] = (counts[p.status] || 0) + 1; });
-  const nav = document.getElementById('statusFilters');
-  const known = AVAILABILITY_STATUSES.concat(Object.keys(counts).filter(s => !AVAILABILITY_STATUSES.includes(s)));
-
-  let html = `<button class="filter-btn ${activeStatus === 'all' ? 'active' : ''}" data-status="all" onclick="setStatus('all')">الكل <span class="filter-count">${properties.length}</span></button>`;
-  known.forEach(s => {
-    if (!counts[s]) return;
-    html += `<button class="filter-btn ${activeStatus === s ? 'active' : ''}" data-status="${escAttr(s)}" onclick="setStatus('${escAttr(s)}')">${esc(s)} <span class="filter-count">${counts[s]}</span></button>`;
-  });
-  nav.innerHTML = html;
-}
-
-function setStatus(status) {
-  activeStatus = status;
-  document.querySelectorAll('#statusFilters .filter-btn').forEach(b => {
-    b.classList.toggle('active', b.dataset.status === status);
-  });
-  doFilter();
+  if (!branchNames['local-central']) branchNames['local-central'] = 'المركزي (مباشر)';
 }
 
 // ── Type Filters ──────────────────────────────────
 
 function buildFilters() {
   const types = {};
-  properties.forEach(p => { types[p.type] = (types[p.type] || 0) + 1; });
-
+  properties.forEach(p => {
+    const t = p.type || 'أخرى';
+    types[t] = (types[t] || 0) + 1;
+  });
   const nav = document.getElementById('typeFilters');
+  if (!nav) return;
   const sorted = Object.entries(types).sort((a, b) => b[1] - a[1]);
 
-  let html = `<button class="filter-btn active" data-type="all" onclick="setType('all')">الكل <span class="filter-count">${properties.length}</span></button>`;
+  let html = `<button class="filter-btn${activeType === 'all' ? ' active' : ''}" data-type="all" onclick="setType('all')">الكل <span class="filter-count">${properties.length}</span></button>`;
   sorted.forEach(([type, count]) => {
-    html += `<button class="filter-btn" data-type="${esc(type)}" onclick="setType('${esc(type)}')">${esc(type)} <span class="filter-count">${count}</span></button>`;
+    html += `<button class="filter-btn${activeType === type ? ' active' : ''}" data-type="${escAttr(type)}" onclick="setType(${qattr(type)})">${esc(type)} <span class="filter-count">${count}</span></button>`;
   });
   nav.innerHTML = html;
 }
 
 function setType(type) {
   activeType = type;
-  document.querySelectorAll('.filter-btn').forEach(b => {
+  document.querySelectorAll('#typeFilters .filter-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.type === type);
   });
   doFilter();
+}
+
+// ── Price Filters (min / max) ─────────────────────
+
+function setupPriceFilters() {
+  const min = document.getElementById('priceMin');
+  const max = document.getElementById('priceMax');
+  if (min) min.addEventListener('input', debouncePrice);
+  if (max) max.addEventListener('input', debouncePrice);
+}
+
+function debouncePrice() {
+  clearTimeout(priceDebounce);
+  priceDebounce = setTimeout(() => {
+    const minEl = document.getElementById('priceMin');
+    const maxEl = document.getElementById('priceMax');
+    priceMin = minEl && minEl.value !== '' ? Number(minEl.value) : null;
+    priceMax = maxEl && maxEl.value !== '' ? Number(maxEl.value) : null;
+    doFilter();
+  }, 200);
+}
+
+// Best-effort numeric price for range filtering. priceNum is authoritative;
+// priceOriginal falls back via suffixes (M / K) or a bare number.
+function numericPrice(p) {
+  if (p.priceNum != null && !isNaN(Number(p.priceNum))) return Number(p.priceNum);
+  const s = String(p.priceOriginal || '').trim();
+  if (!s) return null;
+  const low = s.toLowerCase().replace(/\s+/g, '');
+  let n = null;
+  let m = /^(\d+(?:[.,]\d+)?)m(?:ilion)?$/.exec(low);
+  if (m) n = parseFloat(m[1].replace(',', '.')) * 1e6;
+  if (n == null) {
+    m = /^(\d+(?:[.,]\d+)?)k$/.exec(low);
+    if (m) n = parseFloat(m[1].replace(',', '.')) * 1e3;
+  }
+  if (n == null) {
+    const t = parseFloat(String(s).replace(/,/g, '').replace(/[^\d.]/g, ''));
+    if (!isNaN(t)) n = t;
+  }
+  return n;
 }
 
 // ── Search ────────────────────────────────────────
 
 function setupSearch() {
   const input = document.getElementById('searchInput');
+  if (!input) return;
   input.addEventListener('input', () => {
     clearTimeout(searchDebounce);
     searchDebounce = setTimeout(() => {
@@ -154,12 +154,19 @@ function setupSearch() {
 
 function doFilter() {
   const q = searchQuery.toLowerCase();
+  const pmin = priceMin;
+  const pmax = priceMax;
   filtered = properties.filter(p => {
-    if (activeBranch !== 'all' && p.branchId !== activeBranch) return false;
-    if (activeType !== 'all' && p.type !== activeType) return false;
-    if (activeStatus !== 'all' && p.status !== activeStatus) return false;
+    if (activeType !== 'all' && (p.type || 'أخرى') !== activeType) return false;
+    if (pmin != null || pmax != null) {
+      const price = numericPrice(p);
+      if (price != null) {
+        if (pmin != null && price < pmin) return false;
+        if (pmax != null && price > pmax) return false;
+      }
+    }
     if (!q) return true;
-    const fields = [p.id, p.type, p.status, p.location, p.owner, p.seller, p.priceOriginal, p.notes, p.description, String(p.area || '')];
+    const fields = [p.id, p.type, p.status, p.location, p.owner, p.seller, p.propertyName, p.notes, p.description, String(p.area || '')];
     return fields.some(f => f && f.toLowerCase().includes(q));
   });
   renderGallery();
@@ -173,49 +180,113 @@ function renderGallery() {
 
   if (filtered.length === 0) {
     gallery.innerHTML = '<div class="no-results"><span class="emoji">🔍</span>لا توجد نتائج مطابقة</div>';
+    updateSelBar();
     return;
   }
 
-  gallery.innerHTML = filtered.map(p => {
-    const hasPhotos = p.photosDir;
-    const imgSrc = hasPhotos ? `/api/photo/${encodeURIComponent(p.id)}` : '';
-    return `
-      <div class="property-card" onclick="openProperty('${esc(p.id)}')">
-        <div class="card-image">
-          ${hasPhotos
-            ? `<img loading="lazy" src="${imgSrc}" alt="${esc(p.type)}" onerror="this.parentElement.innerHTML='<div class=no-photo>لا توجد صور</div>'">`
-            : '<div class="no-photo">لا توجد صور</div>'}
+  gallery.innerHTML = filtered.map(propertyCard).join('');
+  updateSelBar();
+}
+
+function propertyCard(p) {
+  const hasPhotos = !!p.photosDir;
+  const media = hasPhotos
+    ? `<img loading="lazy" src="${photoUrl(p)}" alt="${esc(p.type || '')}" onerror="this.parentElement.innerHTML='<div class=no-photo>لا توجد صور</div>'">`
+    : '<div class="no-photo">لا توجد صور</div>';
+  const price = formatPrice(p);
+  const selCls = selected.has(p.id) ? ' sel' : '';
+  const newBadge = p.newMatch ? '<span class="card-new" title="مطابقة جديدة للصور">★ جديد</span>' : '';
+  const unmBadge = p.unmatched ? '<span class="card-unmatched" title="تم فك الارتباط نهائيًا — لا تُطابق تلقائيًا مع مجلد الصور">🚫 غير مربوطة</span>' : '';
+  const age = ageBadge(p);
+  const clicks = selectMode
+    ? `toggleSelect(this, ${qattr(p.id)})`
+    : `openProperty(${qattr(p.id)})`;
+  return `
+    <div class="property-card${selCls}" onclick="${clicks}">
+      <div class="card-media">
+        ${media}
+        <div class="card-shade"></div>
+        ${price ? `<div class="card-price"><span class="price-label">${esc(price)}</span></div>` : ''}
+        ${age}
+        <div class="status-glass status-${p.status}"><span class="status-dot"></span>${esc(p.status)}</div>
+        ${selectMode ? '<div class="sel-box"><i></i></div>' : ''}
+      </div>
+      <div class="card-body">
+        <div class="card-title-row">
+          <div class="card-title">${esc(p.propertyName || p.owner || p.type || p.id)}</div>
+          ${newBadge}${unmBadge}
         </div>
-        <div class="card-body">
-          <div class="card-title">${esc(p.propertyName || p.owner || p.type)}</div>
-          ${p.newMatch ? '<div class="card-new" title="مطابقة جديدة للصور">★ جديد</div>' : ''}
-          <span class="card-type type-${p.type}">${esc(p.type)}</span>
-          <div class="card-id">${esc(p.id)}</div>
-          <div class="card-branch">${branchNames[p.branchId] ? esc(branchNames[p.branchId]) : ''}</div>
-          <div class="card-price">${formatPrice(p)}</div>
-          <div class="card-meta">
-            ${p.area ? `<span>📐 ${p.area} م²</span>` : ''}
-            ${p.location ? `<span>📍 ${esc(p.location)}</span>` : ''}
-          </div>
-          <div class="card-status status-${p.status}">
-            <span class="status-dot"></span>
-            ${esc(p.status)}
-          </div>
+        <div class="card-tags">
+          <span class="card-type type-${p.type || 'أخرى'}">${esc(p.type || 'أخرى')}</span>
         </div>
-      </div>`;
-  }).join('');
+        <div class="card-id">${esc(p.id)}${p.branchId && branchNames[p.branchId] ? ' · ' + esc(branchNames[p.branchId]) : ''}</div>
+        ${cardMeta(p)}
+        ${p.description ? `<div class="card-desc">${esc(p.description)}</div>` : ''}
+      </div>
+      <div class="card-foot">
+        <button class="btn-share btn-wa-card" onclick="waProperty(event, ${qattr(p.id)})">
+          <svg viewBox="0 0 448 512" aria-hidden="true"><path d="M380.9 97.1C339 55.1 283.2 32 223.9 32c-122.4 0-222 99.6-222 222 0 39.1 10.2 77.3 29.6 111L0 480l117.7-30.9c32.4 17.7 68.9 27 106.1 27h.1c122.3 0 224.1-99.6 224.1-222 0-59.3-25.2-115-67.1-157zm-157 341.6c-33.2 0-65.7-8.9-94-25.7l-6.7-4-69.8 18.3L72 359.2l-4.4-7c-18.5-29.4-28.2-63.3-28.2-98.2 0-101.7 82.8-184.5 184.6-184.5 49.3 0 95.6 19.2 130.4 54.1 34.8 34.9 56.2 81.2 56.1 130.5 0 101.8-84.9 184.6-186.6 184.6zm101.2-138.2c-5.5-2.8-32.8-16.2-37.9-18-5.1-1.9-8.8-2.8-12.5 2.8-3.7 5.6-14.3 18-17.6 21.8-3.2 3.7-6.5 4.2-12 1.4-32.6-16.3-54-29.1-75.5-66-5.7-9.8 5.7-9.1 16.3-30.3 1.8-3.7.9-6.9-.5-9.7-1.4-2.8-12.5-30.1-17.1-41.2-4.5-10.8-9.1-9.3-12.5-9.5-3.2-.2-6.9-.2-10.6-.2-3.7 0-9.7 1.4-14.8 6.9-5.1 5.6-19.4 19-19.4 46.3 0 27.3 19.9 53.7 22.6 57.4 2.8 3.7 39.1 59.7 94.8 83.8 35.2 15.2 49 16.5 66.6 13.9 10.7-1.6 32.8-13.4 37.4-26.4 4.6-13 4.6-24.1 3.2-26.4-1.3-2.5-5-3.9-10.5-6.6z"/></svg>
+          واتساب
+        </button>
+        <button class="btn-share btn-link-card" onclick="shareProperty(event, ${qattr(p.id)})">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          رابط
+        </button>
+      </div>
+    </div>`;
+}
+
+function cardMeta(p) {
+  let h = '<div class="card-meta">';
+  if (p.area) h += `<span class="meta-chip"><svg class="mi" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11z" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="10" r="2.5" stroke="currentColor" stroke-width="1.8"/></svg>${esc(p.area)} م²</span>`;
+  if (p.location) h += `<span class="meta-chip"><svg class="mi" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11z" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="10" r="2.5" stroke="currentColor" stroke-width="1.8"/></svg>${esc(p.location)}</span>`;
+  if (p.phone) h += `<span class="meta-chip"><svg class="mi" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3-8.7A2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.8a2 2 0 0 1-.4 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.9.6 2.8.7a2 2 0 0 1 1.7 2z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>${esc(p.phone)}</span>`;
+  return h + '</div>';
+}
+
+function ageBadge(p) {
+  const d = p.folderDate || (p.source === 'folder' ? p.listedAt : '');
+  if (!d) return '';
+  const ms = Date.parse(d);
+  if (isNaN(ms)) return '';
+  const days = (Date.now() - ms) / 86400000;
+  if (days < 2) return '<span class="age-badge new">جديد</span>';
+  if (days < 7) return '<span class="age-badge soon">جديد</span>';
+  return '';
+}
+
+// ── Photo URLs (same-origin or public base) ────────
+
+function photoUrl(p, file, size) {
+  const q = [];
+  if (size) q.push('size=' + size);
+  if (p.photoStamp) q.push('v=' + p.photoStamp);
+  const qs = q.length ? '?' + q.join('&') : '';
+  const base = GALLERY_BASE || '';
+  const id = encodeURIComponent(p.id);
+  if (file) {
+    const rel = String(file).split('/').map(encodeURIComponent).join('/');
+    return `${base}/api/photo/${id}/${rel}${qs}`;
+  }
+  return `${base}/api/photo/${id}${qs}`;
+}
+
+function originalUrl(p, file) {
+  const base = GALLERY_BASE || '';
+  const rel = String(file).split('/').map(encodeURIComponent).join('/');
+  return `${base}/api/original/${encodeURIComponent(p.id)}/${rel}`;
 }
 
 // ── Property Detail ───────────────────────────────
 
 async function openProperty(id) {
+  if (selectMode) return;
   currentProperty = properties.find(p => p.id === id);
   if (!currentProperty) return;
 
   currentPhotoIndex = 0;
   currentPhotos = [];
 
-  // Fetch photos
   try {
     const res = await fetch(`/api/photos/${encodeURIComponent(id)}`);
     if (res.status === 401) { window.location.href = '/login'; return; }
@@ -236,86 +307,37 @@ function closeModal() {
   editMode = false;
 }
 
-async function uploadPhotos(files) {
-  const status = document.getElementById('uploadStatus');
-  const id = currentProperty ? currentProperty.id : null;
-  if (!id || !files || files.length === 0) return;
-  const picked = Array.from(files);
-  if (status) status.textContent = `جارٍ الرفع (${picked.length})…`;
-  try {
-    const fd = new FormData();
-    picked.forEach(f => fd.append('photos', f, f.name));
-    const res = await fetch(`/api/properties/${encodeURIComponent(id)}/photos/upload`, { method: 'POST', body: fd });
-    if (res.status === 401) { window.location.href = '/login'; return; }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      if (status) { status.textContent = 'فشل الرفع'; status.style.color = 'var(--error)'; }
-      return;
-    }
-    // Refresh the in-memory photo list so the modal + gallery update.
-    try {
-      const r = await fetch(`/api/photos/${encodeURIComponent(id)}`);
-      if (r.status !== 401) currentPhotos = await r.json();
-    } catch (_) {}
-    if (status) {
-      status.textContent = (data.uploaded || []).length
-        ? `رفع ${data.uploaded.length} صور بنجاح`
-        : 'لا صور جديدة (تنسيق غير مدعوم)';
-      status.style.color = 'var(--green)';
-    }
-    renderModal();
-    if (typeof renderGallery === 'function') renderGallery();
-  } catch (e) {
-    if (status) { status.textContent = 'خطأ في الرفع'; status.style.color = 'var(--error)'; }
-  }
-}
-
 function renderModal() {
   const p = currentProperty;
+  if (!p) return;
   const body = document.getElementById('modalBody');
 
-  let html = '';
-
-  // Photo gallery
-  if (!editMode) {
-    if (currentPhotos.length > 0) {
-      html += renderPhotoGallery();
-    } else {
-      html += '<div class="no-photos-placeholder">لا توجد صور لهذا العقار</div>';
-    }
-  } else {
-    html += renderEditForm(p);
-  }
-
-  html += '<div class="modal-info">';
-
-  // Header with visibility toggle
-  html += `
-    <div class="modal-header">
-      <div>
-        <div class="modal-title">${esc(p.propertyName || p.owner || p.type)} <span class="id-tag">#${esc(p.id)}</span> <span class="type-tag">${esc(p.type)}</span></div>
-        <div class="modal-subtitle">${branchNames[p.branchId] ? esc(branchNames[p.branchId]) : ''}</div>
-      </div>
-      <div style="display:flex;gap:8px;align-items:center">
-        <button class="btn btn-edit ${editMode ? 'active' : ''}" onclick="toggleEditMode()">${editMode ? '✕ إلغاء التعديل' : '✏️ تعديل'}</button>
-        <button class="btn btn-visibility ${p.visibility}" onclick="toggleVisibility('${esc(p.id)}')">
-          ${p.visibility === 'private' ? '🔒 خاص' : '🌐 عام'}
-          — ${p.visibility === 'private' ? 'جعله عامًا' : 'جعله خاصًا'}
-        </button>
-      </div>
-    </div>`;
-
-  // In edit mode, show only the form (info grid is redundant).
   if (editMode) {
-    body.innerHTML = html;
+    body.innerHTML = renderEditForm(p);
     return;
   }
 
-  // Info grid
+  let html = '';
+
+  if (currentPhotos.length > 0) {
+    html += renderPhotoGallery();
+    html += `
+      <div class="modal-actions" style="margin-top:10px">
+        <button class="btn" onclick="setCurrentAsCover(${currentPhotoIndex})">⭐ جعلها صورة الغلاف</button>
+        <button class="btn btn-danger" onclick="deleteCurrentPhoto(${currentPhotoIndex})">🗑 حذف هذه الصورة</button>
+      </div>`;
+  } else {
+    html += '<div class="no-photos-placeholder">لا توجد صور لهذا العقار</div>';
+  }
+
+  html += '<div class="modal-info">';
+  html += modalHeader(p);
+
   html += '<div class="info-grid">';
   html += infoItem('النوع', p.type);
   if (p.area) html += infoItem('المساحة', p.area + ' م²');
-  html += infoItem('السعر', formatPrice(p), 'price');
+  const price = formatPrice(p);
+  if (price) html += infoItem('السعر', price, 'price');
   html += renderQuickStatus(p);
   if (p.location) html += infoItem('الموقع', p.location);
   if (p.owner) html += infoItem('المالك', p.owner);
@@ -324,12 +346,10 @@ function renderModal() {
   if (p.dateAdded) html += infoItem('تاريخ الإضافة', p.dateAdded);
   html += '</div>';
 
-  // Description
   if (p.description) {
     html += `<div style="margin-bottom:16px"><div class="info-label">الوصف</div><p style="line-height:1.6;color:var(--text2)">${esc(p.description)}</p></div>`;
   }
 
-  // Internal notes
   if (p.notes) {
     html += `
       <div class="internal-notes">
@@ -338,27 +358,36 @@ function renderModal() {
       </div>`;
   }
 
-  // Actions
+  if (p.unmatched && !p.photosDir) {
+    html += `<div class="unmatch-note">🚫 فُكّ الارتباط بين هذا العقار ومجلد الصور نهائيًا — لن يُربط تلقائيًا عند إعادة الاستيراد. يمكنك إسناد مجلد يدويًا في أي وقت.</div>`;
+  }
+
   html += '<div class="modal-actions">';
   if (p.googleMapsUrl) {
-    html += `<a class="btn" href="${esc(p.googleMapsUrl)}" target="_blank" rel="noopener">📍 خرائط جوجل</a>`;
+    html += `<a class="btn" href="${escAttr(p.googleMapsUrl)}" target="_blank" rel="noopener">📍 خرائط جوجل</a>`;
   } else if (p.coords) {
-    const parts = p.coords.split(',').map(s => s.trim());
-    if (parts.length === 2) {
-      html += `<a class="btn" href="https://www.google.com/maps?q=${parts[0]},${parts[1]}" target="_blank" rel="noopener">📍 خرائط جوجل</a>`;
+    const parts = String(p.coords).split(',').map(s => s.trim());
+    if (parts.length === 2 && parts[0] && parts[1]) {
+      html += `<a class="btn" href="https://www.google.com/maps?q=${encodeURIComponent(parts[0] + ',' + parts[1])}" target="_blank" rel="noopener">📍 خرائط جوجل</a>`;
     }
   }
   if (p.googleEarthUrl) {
-    html += `<a class="btn" href="${esc(p.googleEarthUrl)}" target="_blank" rel="noopener">🌍 جوجل إيرث</a>`;
+    html += `<a class="btn" href="${escAttr(p.googleEarthUrl)}" target="_blank" rel="noopener">🌍 جوجل إيرث</a>`;
   }
   if (p.photosDir) {
-    html += `<span class="btn" style="opacity:0.7;cursor:default">📂 ${esc(p.photosDir.split('\\').pop())}</span>`;
+    html += `<span class="btn" style="opacity:0.7;cursor:default">📂 ${esc(folderName(p.photosDir))}</span>`;
+    html += `<span class="btn btn-unmatch" onclick="unmatchProperty()" title="إلغاء المطابقة نهائيًا مع مجلد الصور">🚫 فك الارتباط</span>`;
   }
   html += '<span class="btn" style="cursor:pointer" onclick="openFolderPicker()">📁 إسناد/تغيير مجلد</span>';
-  html += `
-    <span class="btn" style="cursor:pointer" onclick="document.getElementById('photoUpload').click()">⬆️ رفع صور</span>
-    <input type="file" id="photoUpload" accept="image/*" multiple style="display:none" onchange="uploadPhotos(this.files)">
-    <span id="uploadStatus" class="upload-status"></span>`;
+  html += '<span class="btn" style="cursor:pointer" onclick="document.getElementById(\'photoUpload\').click()">⬆️ رفع صور</span>';
+  html += '<input type="file" id="photoUpload" accept="image/*" multiple style="display:none" onchange="uploadPhotos(this.files)">';
+  html += '<span id="uploadStatus" class="upload-status"></span>';
+  html += `<span class="btn btn-danger" onclick="openDeleteProperty(${qattr(p.id)})">🗑 حذف</span>`;
+  html += '</div>';
+
+  html += '<div class="modal-actions">';
+  html += `<button class="btn btn-whatsapp" onclick="shareWhatsApp(${qattr(p.id)})">💬 مشاركة واتساب</button>`;
+  html += `<button class="btn" onclick="shareProperty(null, ${qattr(p.id)})">🔗 رابط مشاركة</button>`;
   html += '</div>';
 
   html += '</div>'; // modal-info
@@ -366,10 +395,182 @@ function renderModal() {
   body.innerHTML = html;
 }
 
+function modalHeader(p) {
+  return `
+    <div class="modal-header">
+      <div>
+        <div class="modal-title">${esc(p.propertyName || p.owner || p.type || p.id)} <span class="id-tag">#${esc(p.id)}</span> <span class="type-tag">${esc(p.type || '')}</span></div>
+        <div class="modal-subtitle">${p.branchId && branchNames[p.branchId] ? esc(branchNames[p.branchId]) : ''}</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="btn btn-edit ${editMode ? 'active' : ''}" onclick="toggleEditMode()">${editMode ? '✕ إلغاء التعديل' : '✏️ تعديل'}</button>
+        <button class="btn btn-visibility ${p.visibility === 'public' ? 'public' : 'private'}" onclick="toggleVisibility(${qattr(p.id)})">
+          ${p.visibility === 'private' ? '🔒 خاص' : '🌐 عام'}
+          — ${p.visibility === 'private' ? 'جعله عامًا' : 'جعله خاصًا'}
+        </button>
+      </div>
+    </div>`;
+}
+
 function infoItem(label, value, extra) {
   const cls = extra === 'price' ? ' price' : '';
-  const display = extra === 'phone' ? `<a href="tel:${value}" style="color:inherit;text-decoration:none">${esc(value)}</a>` : esc(value);
+  const display = extra === 'phone'
+    ? `<a href="tel:${escAttr(value)}" style="color:inherit;text-decoration:none">${esc(value)}</a>`
+    : esc(value);
   return `<div class="info-item"><div class="info-label">${label}</div><div class="info-value${cls}">${display}</div></div>`;
+}
+
+// ── Photo Gallery ─────────────────────────────────
+
+function renderPhotoGallery() {
+  const p = currentProperty;
+  const photo = currentPhotos[currentPhotoIndex];
+  const src = photoUrl(p, photo);
+  const orig = originalUrl(p, photo);
+
+  let html = '<div class="modal-gallery">';
+  html += `<img src="${src}" alt="صورة ${currentPhotoIndex + 1}" id="mainPhoto" onclick="toggleFullscreen()">`;
+  html += `
+    <div class="gallery-actions">
+      <a class="btn" id="dlOriginal" href="${orig}" download target="_blank" rel="noopener">⬇ الأصل</a>
+      <a class="btn" id="dlWeb" href="${src}" download target="_blank" rel="noopener">⬇ ويب</a>
+    </div>`;
+  if (currentPhotos.length > 1) {
+    html += `<button class="gallery-nav gallery-prev" onclick="prevPhoto(event)">›</button>`;
+    html += `<button class="gallery-nav gallery-next" onclick="nextPhoto(event)">‹</button>`;
+    html += `<div class="gallery-counter">${currentPhotoIndex + 1} / ${currentPhotos.length}</div>`;
+  }
+  html += '</div>';
+
+  if (currentPhotos.length > 1) {
+    html += '<div class="gallery-thumbs">';
+    currentPhotos.forEach((f, i) => {
+      const tSrc = photoUrl(p, f, 'thumb');
+      html += `<div class="gallery-thumb ${i === currentPhotoIndex ? 'active' : ''}" onclick="goToPhoto(${i})"><img loading="lazy" src="${tSrc}" alt="${i + 1}"></div>`;
+    });
+    html += '</div>';
+  }
+
+  return html;
+}
+
+function nextPhoto(e) {
+  if (e) e.stopPropagation();
+  if (currentPhotoIndex < currentPhotos.length - 1) {
+    currentPhotoIndex++;
+    updateMainPhoto();
+  }
+}
+
+function prevPhoto(e) {
+  if (e) e.stopPropagation();
+  if (currentPhotoIndex > 0) {
+    currentPhotoIndex--;
+    updateMainPhoto();
+  }
+}
+
+function goToPhoto(i) {
+  currentPhotoIndex = i;
+  updateMainPhoto();
+}
+
+function updateMainPhoto() {
+  const p = currentProperty;
+  if (!p) return;
+  const photo = currentPhotos[currentPhotoIndex];
+  const src = photoUrl(p, photo);
+  const img = document.getElementById('mainPhoto');
+  if (img) img.src = src;
+
+  const dlOrig = document.getElementById('dlOriginal');
+  const dlWeb = document.getElementById('dlWeb');
+  if (dlOrig) dlOrig.href = originalUrl(p, photo);
+  if (dlWeb) dlWeb.href = src;
+
+  const counter = document.querySelector('.gallery-counter');
+  if (counter) counter.textContent = `${currentPhotoIndex + 1} / ${currentPhotos.length}`;
+
+  document.querySelectorAll('.gallery-thumb').forEach((t, i) => {
+    t.classList.toggle('active', i === currentPhotoIndex);
+  });
+
+  const activeThumb = document.querySelector('.gallery-thumb.active');
+  if (activeThumb) activeThumb.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+
+  preloadAdjacent();
+}
+
+function preloadAdjacent() {
+  const p = currentProperty;
+  if (!p) return;
+  const pre = [currentPhotoIndex - 1, currentPhotoIndex + 1]
+    .filter(i => i >= 0 && i < currentPhotos.length)
+    .filter(i => i !== currentPhotoIndex);
+  pre.forEach(i => {
+    const link = document.createElement('link');
+    link.rel = 'preload';
+    link.as = 'image';
+    link.href = photoUrl(p, currentPhotos[i]);
+    document.head.appendChild(link);
+  });
+}
+
+function toggleFullscreen() {
+  const img = document.getElementById('mainPhoto');
+  if (!img) return;
+  if (document.fullscreenElement) {
+    document.exitFullscreen();
+  } else {
+    img.requestFullscreen().catch(() => {});
+  }
+}
+
+async function setCurrentAsCover(idx) {
+  const p = currentProperty;
+  const f = currentPhotos[idx];
+  if (!p || !f) return;
+  try {
+    const r = await fetch(`/api/properties/${encodeURIComponent(p.id)}/cover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file: f }),
+    });
+    if (r.status === 401) { window.location.href = '/login'; return; }
+    if (!r.ok) throw new Error('cover failed');
+    p.photoStamp = Date.now();
+    toast('⭐ تم ضبط صورة الغلاف');
+  } catch (e) {
+    toast('❌ فشل ضبط صورة الغلاف');
+  }
+  renderGallery();
+}
+
+async function deleteCurrentPhoto(idx) {
+  const p = currentProperty;
+  const f = currentPhotos[idx];
+  if (!p || !f) return;
+  if (!confirm('هل تريد نقل هذه الصورة إلى سلة الصور؟')) return;
+  try {
+    const r = await fetch(`/api/properties/${encodeURIComponent(p.id)}/photo/${String(f).split('/').map(encodeURIComponent).join('/')}`, { method: 'DELETE' });
+    if (r.status === 401) { window.location.href = '/login'; return; }
+    if (!r.ok) throw new Error('del failed');
+    const d = await r.json();
+    p.photoStamp = Date.now();
+    try {
+      const l = await fetch(`/api/photos/${encodeURIComponent(p.id)}`);
+      if (l.status !== 401) currentPhotos = await l.json();
+    } catch (_) {
+      currentPhotos = Array.isArray(d.photos) ? d.photos : [];
+    }
+    if (currentPhotoIndex >= currentPhotos.length) currentPhotoIndex = Math.max(0, currentPhotos.length - 1);
+    if (currentPhotos.length === 0) renderModal();
+    else updateMainPhoto();
+    renderGallery();
+    toast('🗑 حُذفت الصورة');
+  } catch (e) {
+    toast('❌ فشل حذف الصورة');
+  }
 }
 
 // ── Edit Mode ─────────────────────────────────────
@@ -380,15 +581,14 @@ function toggleEditMode() {
 }
 
 function editField(label, key, value, opts) {
-  const type = opts && opts.type || 'text';
+  const type = (opts && opts.type) || 'text';
   const attrs = {
-    text: `type="text"`,
-    textarea: `rows="3"`,
-    number: `type="number"`,
-  }[type] || (opts && opts.type === 'number' ? 'type="number"' : `type="text"`);
-  let val = value == null ? '' : String(value);
+    text: 'type="text"',
+    textarea: 'rows="3"',
+    number: 'type="number"',
+  }[type] || 'type="text"';
+  const val = value == null ? '' : String(value);
   const full = opts && opts.full ? ' full' : '';
-  // Escape value for safe embedding in the textarea/input attribute (textarea content)
   return `
     <label class="edit-field${full}">
       <span class="edit-label">${label}</span>
@@ -401,6 +601,14 @@ function editField(label, key, value, opts) {
 function escAttr(s) {
   if (s == null) return '';
   return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function qattr(s) {
+  return escAttr(JSON.stringify(String(s == null ? '' : s)));
+}
+
+function jsq(s) {
+  return JSON.stringify(String(s == null ? '' : s));
 }
 
 function renderEditForm(p) {
@@ -470,14 +678,13 @@ async function saveEdit() {
     if (res.status === 401) { window.location.href = '/login'; return; }
     if (!res.ok) throw new Error('save failed');
     const saved = await res.json();
-    // Update in-memory copy
     const idx = properties.findIndex(x => x.id === saved.id);
     if (idx !== -1) properties[idx] = saved;
     currentProperty = saved;
     editMode = false;
     renderModal();
-    renderGallery();
-    buildStatusFilters();
+    buildFilters();
+    doFilter();
     toast('✅ تم حفظ التعديلات');
   } catch (e) {
     toast('❌ خطأ في الحفظ');
@@ -490,7 +697,7 @@ function renderStatusSeg(current, prefix, extra = '') {
   let html = `<div class="seg"${extra}>`;
   for (const st of AVAILABILITY_STATUSES) {
     const sel = st === current ? ' active' : '';
-    html += `<button type="button" class="seg-btn${sel}" data-status="${st}" onclick="${prefix}('${escAttr(st)}')">${st}</button>`;
+    html += `<button type="button" class="seg-btn${sel}" data-status="${st}" onclick="${prefix}(${qattr(st)})">${st}</button>`;
   }
   return html + '</div>';
 }
@@ -499,7 +706,6 @@ function toggleSeg(parentSel, st) {
   document.querySelectorAll(`${parentSel} .seg-btn`).forEach(b => b.classList.toggle('active', b.dataset.status === st));
 }
 
-// Quick availability switch in the property info view.
 function renderQuickStatus(p) {
   return `
     <div class="info-item" style="grid-column:1/-1">
@@ -526,8 +732,8 @@ async function quickStatus(st) {
     const idx = properties.findIndex(x => x.id === saved.id);
     if (idx !== -1) properties[idx] = saved;
     currentProperty = saved;
-    buildStatusFilters();
-    renderGallery();
+    buildFilters();
+    doFilter();
     toast(`✅ تم تحديث الحالة إلى ${st}`);
   } catch (e) {
     p.status = prev;
@@ -536,17 +742,318 @@ async function quickStatus(st) {
   }
 }
 
+// ── Visibility Toggle ─────────────────────────────
+
+async function toggleVisibility(id) {
+  const prop = properties.find(p => p.id === id);
+  if (!prop) return;
+
+  prop.visibility = prop.visibility === 'private' ? 'public' : 'private';
+
+  try {
+    const res = await fetch(`/api/properties/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visibility: prop.visibility }),
+    });
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    if (!res.ok) throw new Error('save failed');
+    currentProperty = prop;
+    renderModal();
+    toast(prop.visibility === 'private' ? '🔒 تم تغيير إلى خاص' : '🌐 تم تغيير إلى عام');
+  } catch (e) {
+    prop.visibility = prop.visibility === 'private' ? 'public' : 'private';
+    toast('❌ خطأ في الحفظ');
+  }
+}
+
+// ── Folder Picker (manual photo assignment) ─────────
+
+async function openFolderPicker() {
+  _pickerContext = 'property';
+  const picker = document.getElementById('folderPicker');
+  const body = document.getElementById('folderPickerBody');
+  body.innerHTML = '<div class="loading">جاري تحميل المجلدات...</div>';
+  picker.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+  try {
+    const res = await fetch('/api/folders');
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    const folders = await res.json();
+    renderFolderPicker(folders);
+  } catch (e) {
+    body.innerHTML = '<div class="no-photos-placeholder">تعذر تحميل المجلدات</div>';
+  }
+}
+
+async function openAddFolderPicker() {
+  _pickerContext = 'add';
+  const picker = document.getElementById('folderPicker');
+  const body = document.getElementById('folderPickerBody');
+  body.innerHTML = '<div class="loading">جاري تحميل المجلدات...</div>';
+  picker.classList.remove('hidden');
+  try {
+    const res = await fetch('/api/folders');
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    const folders = await res.json();
+    renderFolderPicker(folders);
+  } catch (e) {
+    body.innerHTML = '<div class="no-photos-placeholder">تعذر تحميل المجلدات</div>';
+  }
+}
+
+function closeFolderPicker() {
+  document.getElementById('folderPicker').classList.add('hidden');
+  if (_pickerContext === 'add' || !currentProperty) document.body.style.overflow = '';
+}
+
+function renderFolderPicker(folders) {
+  const body = document.getElementById('folderPickerBody');
+  const isAdd = _pickerContext === 'add';
+  const currentId = isAdd ? '__new__' : (currentProperty ? currentProperty.id : '');
+
+  const ordered = [...folders].sort((a, b) => {
+    const aH = a.claimedBy === currentId ? 0 : (a.claimedBy ? 2 : 1);
+    const bH = b.claimedBy === currentId ? 0 : (b.claimedBy ? 2 : 1);
+    return aH - bH || b.photoCount - a.photoCount;
+  });
+  _foldersCache = ordered;
+
+  let html = `<h3 class="edit-heading">${isAdd ? '📁 اختر مجلد صور للعقار الجديد' : '📁 إسناد مجلد صور'}</h3>`;
+  if (isAdd && addPropertyFolder) {
+    html += `<div class="folder-picked">✓ المحدد: ${esc(folderName(addPropertyFolder))}</div>`;
+  }
+  html += '<div class="folder-search"><input id="folderSearch" type="search" placeholder="🔍 ابحث عن مجلد..." autocomplete="off"></div>';
+  html += '<div class="folder-list" id="folderList">';
+  html += ordered.map((f, i) => {
+    const isOwn = f.claimedBy === currentId;
+    const isTaken = f.claimedBy && !isOwn;
+    const st = isOwn ? 'تفعيل' : (f.claimedBy ? `يُستخدم بواسطة ${esc(f.claimedBy)}` : `${f.photoCount} صورة`);
+    return `
+      <div class="folder-item ${isOwn ? 'active' : ''} ${isTaken ? 'taken' : ''}" onclick="assignFolder(${i}, ${f.photoCount})">
+        <div class="folder-item-name">${esc(f.name)}</div>
+        <div class="folder-item-meta">${isOwn ? '✓ الحالي' : (isTaken ? `⚠ ${esc(st)}` : esc(st))}</div>
+      </div>`;
+  }).join('');
+  html += '</div>';
+  body.innerHTML = html;
+
+  const search = document.getElementById('folderSearch');
+  search.addEventListener('input', () => {
+    const q = search.value.trim().toLowerCase();
+    document.getElementById('folderList').querySelectorAll('.folder-item').forEach(el => {
+      const name = (el.querySelector('.folder-item-name') || {}).textContent || '';
+      el.style.display = name.toLowerCase().includes(q) ? '' : 'none';
+    });
+  });
+}
+
+async function assignFolder(index, photoCount) {
+  const folders = await fetchFoldersCache();
+  const f = folders[index];
+  if (!f) return;
+
+  if (_pickerContext === 'add') {
+    if (f.claimedBy) {
+      toast(`⚠ هذا المجلد مستخدم بواسطة ${f.claimedBy} — سيُنقل إلى العقار الجديد`);
+    }
+    addPropertyFolder = f.path;
+    closeFolderPicker();
+    const field = document.getElementById('addPhotosDir');
+    if (field) field.value = f.name;
+    toast(`📁 تم اختيار المجلد: ${f.name}`);
+    return;
+  }
+
+  const currentId = currentProperty ? currentProperty.id : '';
+  if (f.claimedBy && f.claimedBy !== currentId) {
+    if (!confirm(`هذا المجلد يستخدم حاليًا بواسطة العقار ${f.claimedBy}.\n\nهل تريد نقله إلى ${currentId}؟`)) return;
+  }
+  try {
+    const res = await fetch(`/api/properties/${encodeURIComponent(currentId)}/photos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ photosDir: f.path }),
+    });
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    if (res.status === 400) {
+      const err = await res.json();
+      toast(`❌ ${err.error || 'تعذر الإسناد'}`);
+      return;
+    }
+    if (!res.ok) throw new Error('assign failed');
+    const saved = await res.json();
+    _foldersCache = null;
+    const idx = properties.findIndex(x => x.id === saved.id);
+    if (idx !== -1) properties[idx] = saved;
+    currentProperty = saved;
+    toast(`✅ تم إسناد ${photoCount} صورة`);
+    closeFolderPicker();
+    currentPhotos = [];
+    try {
+      const lp = await fetch(`/api/photos/${encodeURIComponent(currentId)}`);
+      if (lp.status !== 401) currentPhotos = await lp.json();
+    } catch (_) {}
+    currentPhotoIndex = 0;
+    closeModal();
+    openProperty(saved.id);
+    doFilter();
+  } catch (e) {
+    toast('❌ خطأ في الإسناد');
+  }
+}
+
+async function fetchFoldersCache() {
+  if (!_foldersCache) {
+    const res = await fetch('/api/folders');
+    if (res.status === 401) { window.location.href = '/login'; return []; }
+    _foldersCache = await res.json();
+  }
+  return _foldersCache;
+}
+
+// ── Unmatch (permanent photo-folder exclusion) ────
+
+async function unmatchProperty() {
+  const p = currentProperty;
+  if (!p) return;
+  if (!confirm(`سيتم فك الارتباط بين ${p.id} ومجلد الصور نهائيًا.\n\nلن يُطابق تلقائيًا مع أي مجلد عند إعادة الاستيراد.\nيمكنك إسناد مجلد يدويًا في أي وقت لاحقًا.\n\nهل تريد المتابعة؟`)) return;
+  try {
+    const res = await fetch(`/api/properties/${encodeURIComponent(p.id)}/unmatch`, { method: 'POST' });
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    if (!res.ok) throw new Error('unmatch failed');
+    const saved = await res.json();
+    const idx = properties.findIndex(x => x.id === saved.id);
+    if (idx !== -1) properties[idx] = saved;
+    currentProperty = saved;
+    currentPhotos = [];
+    currentProperty.photoStamp = null;
+    renderModal();
+    doFilter();
+    toast('🚫 تم فك الارتباط نهائيًا');
+  } catch (e) {
+    toast('❌ فشل فك الارتباط');
+  }
+}
+
+// ── Trash (soft delete + restore) ─────────────────
+
+function openDeleteProperty(id) {
+  const p = properties.find(x => x.id === id);
+  if (!p) return;
+  const body = document.getElementById('deleteModalBody');
+  body.innerHTML = `
+    <div class="modal-header">
+      <div>
+        <div class="modal-title">🗑 حذف العقار — ${esc(p.id)}</div>
+        <div class="modal-subtitle">${esc(p.propertyName || p.owner || p.type || '')}</div>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px;padding:0 24px 24px">
+      <p style="color:var(--text2);font-size:.9rem;line-height:1.6">في كلتا الحالتين يمكنك الاستعادة من سلة المحذوفات خلال 30 يومًا.</p>
+      <button class="btn btn-danger" onclick="deleteProperty(${qattr(p.id)}, 'front')">🗑 حذف من القائمة فقط — سيعود ببياناته في آخر استيراد</button>
+      <button class="btn btn-danger" onclick="deleteProperty(${qattr(p.id)}, 'db')">🚫 حذف نهائي (وإخفاؤه من Excel دائمًا)</button>
+      <button class="btn btn-edit" onclick="closeDeleteModal()">✕ إلغاء</button>
+    </div>`;
+  document.getElementById('deleteModal').classList.remove('hidden');
+}
+
+function closeDeleteModal() {
+  document.getElementById('deleteModal').classList.add('hidden');
+}
+
+async function deleteProperty(id, mode) {
+  if (_busy) return;
+  _busy = true;
+  try {
+    const res = await fetch(`/api/properties/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    if (!res.ok) throw new Error('delete failed');
+    const idx = properties.findIndex(x => x.id === id);
+    if (idx !== -1) properties.splice(idx, 1);
+    closeDeleteModal();
+    closeModal();
+    buildFilters();
+    doFilter();
+    toast(mode === 'db' ? '🗑 حُذف نهائيًا (يمكن استعادته من السلة)' : '🗑 حُذف من القائمة');
+  } catch (e) {
+    toast('❌ فشل الحذف');
+  } finally {
+    _busy = false;
+  }
+}
+
+async function openTrash() {
+  const body = document.getElementById('deleteModalBody');
+  const header = '<div class="modal-header"><div><div class="modal-title">🗑 سلة المحذوفات</div><div class="modal-subtitle" id="trashCount"></div></div></div>';
+  body.innerHTML = header + '<div class="loading">جارٍ تحميل السلة...</div>';
+  document.getElementById('deleteModal').classList.remove('hidden');
+  try {
+    const res = await fetch('/api/trash');
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    const list = await res.json();
+    const countEl = document.getElementById('trashCount');
+    if (countEl) countEl.textContent = `${list.length} عنصر — يُحذف نهائيًا بعد 30 يومًا`;
+    if (!list.length) {
+      body.innerHTML = header + '<div class="no-photos-placeholder">السلة فارغة</div>';
+      return;
+    }
+    body.innerHTML = header + '<div class="folder-list">' +
+      list.map(item => `
+        <div class="folder-item" style="cursor:default">
+          <div>
+            <div class="folder-item-name">${esc(item.title || item.id)}</div>
+            <div class="folder-item-meta">#${esc(item.id)} · ${esc(item.mode)} · متبقي ${item.daysLeft} يوم · ${esc(String(item.deletedAt).slice(0, 10))}</div>
+          </div>
+          <button class="btn btn-edit" style="white-space:nowrap" onclick="restoreFromTrash(${qattr(item.id)})">↩ استعادة</button>
+        </div>`).join('') + '</div>';
+  } catch (e) {
+    body.innerHTML = header + '<div class="no-photos-placeholder">تعذر تحميل السلة</div>';
+  }
+}
+
+async function restoreFromTrash(id) {
+  try {
+    const res = await fetch(`/api/trash/${encodeURIComponent(id)}/restore`, { method: 'POST' });
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    if (!res.ok) throw new Error('restore failed');
+    await refreshDataAndRender();
+    await openTrash();
+    toast('↩ تمت الاستعادة');
+  } catch (e) {
+    toast('❌ فشل الاستعادة');
+  }
+}
+
+async function refreshDataAndRender() {
+  try {
+    const res = await fetch('/api/properties');
+    if (res.status === 401) return;
+    if (!res.ok) return;
+    properties = await res.json();
+    properties.forEach(p => {
+      if (p.branchId && !branchNames[p.branchId]) branchNames[p.branchId] = p.branchName || p.branchId || '';
+    });
+    buildFilters();
+    doFilter();
+  } catch (_) {}
+}
+
 // ── Add Property (manual new listing) ──────────────
 
 function addField(label, name, value, opts = {}) {
   const type = opts.type || 'text';
   const rows = opts.rows ? ` rows="${opts.rows}"` : '';
   const full = opts.full ? ' style="grid-column:1/-1"' : '';
-  const ph = opts.placeholder ? ` placeholder="${esc(opts.placeholder)}"` : '';
-  const fieldType = type === 'textarea' ? '' : ` type="text"`;
+  const ph = opts.placeholder ? ` placeholder="${escAttr(opts.placeholder)}"` : '';
+  const fieldType = type === 'textarea' ? '' : ' type="text"';
   const control = type === 'textarea'
     ? `<textarea name="${name}"${rows}${ph}>${esc(value || '')}</textarea>`
-    : `<input name="${name}"${fieldType}${ph} value="${esc(value || '')}">`;
+    : `<input name="${name}"${fieldType}${ph} value="${escAttr(value || '')}">`;
   return `
     <label class="edit-field"${full}>
       <span class="edit-label">${label}</span>
@@ -578,8 +1085,8 @@ function onAddPhotoChange(files) {
 }
 
 function openAddProperty() {
-  addPropertyFolder = null; // reset previous choice
-  addPropertyFiles = null;  // reset previous photos
+  addPropertyFolder = null;
+  addPropertyFiles = null;
   addFormStatus = 'متوفر';
   const modal = document.getElementById('addModal');
   const body = document.getElementById('addModalBody');
@@ -664,7 +1171,6 @@ async function submitAddProperty() {
     const created = await res.json();
     properties.push(created);
 
-    // Upload any photos picked in the add-modal right after creation.
     if (addPropertyFiles && addPropertyFiles.length) {
       toast('⏳ جارٍ رفع الصور...');
       try {
@@ -681,9 +1187,7 @@ async function submitAddProperty() {
 
     closeAddProperty();
     buildFilters();
-    buildBranchFilters();
-    buildStatusFilters();
-    renderGallery();
+    doFilter();
     openProperty(created.id);
     toast(`✅ تمت إضافة العقار ${created.id}${addPropertyFiles && addPropertyFiles.length ? ' مع صوره' : ''}`);
   } catch (e) {
@@ -694,305 +1198,297 @@ async function submitAddProperty() {
   }
 }
 
-// ── Photo Gallery ─────────────────────────────────
+// ── Photo Upload ──────────────────────────────────
 
-function renderPhotoGallery() {
-  const photo = currentPhotos[currentPhotoIndex];
-  const id = encodeURIComponent(currentProperty.id);
-  const src = `/api/photo/${id}/${encodeURIComponent(photo)}`;
-  const orig = `/api/original/${id}/${encodeURIComponent(photo)}`;
-
-  let html = '<div class="modal-gallery">';
-  html += `<img src="${src}" alt="صورة ${currentPhotoIndex + 1}" id="mainPhoto" onclick="toggleFullscreen()">`;
-  html += `
-    <div class="gallery-actions">
-      <a class="btn btn-download" id="dlOriginal" href="${orig}" download>⬇ تحميل الأصل</a>
-      <a class="btn btn-download" id="dlWeb" href="${src}" download>⬇ تحميل نسخة الويب</a>
-    </div>`;
-  if (currentPhotos.length > 1) {
-    html += `<button class="gallery-nav gallery-prev" onclick="prevPhoto(event)">›</button>`;
-    html += `<button class="gallery-nav gallery-next" onclick="nextPhoto(event)">‹</button>`;
-    html += `<div class="gallery-counter">${currentPhotoIndex + 1} / ${currentPhotos.length}</div>`;
-  }
-  html += '</div>';
-
-  // Thumbnails
-  if (currentPhotos.length > 1) {
-    html += '<div class="gallery-thumbs">';
-    currentPhotos.forEach((f, i) => {
-      const tSrc = `/api/photo/${id}/${encodeURIComponent(f)}?size=thumb`;
-      html += `<div class="gallery-thumb ${i === currentPhotoIndex ? 'active' : ''}" onclick="goToPhoto(${i})"><img loading="lazy" src="${tSrc}" alt="${i + 1}"></div>`;
-    });
-    html += '</div>';
-  }
-
-  return html;
-}
-
-function nextPhoto(e) {
-  if (e) e.stopPropagation();
-  if (currentPhotoIndex < currentPhotos.length - 1) {
-    currentPhotoIndex++;
-    updateMainPhoto();
-  }
-}
-
-function prevPhoto(e) {
-  if (e) e.stopPropagation();
-  if (currentPhotoIndex > 0) {
-    currentPhotoIndex--;
-    updateMainPhoto();
-  }
-}
-
-function goToPhoto(i) {
-  currentPhotoIndex = i;
-  updateMainPhoto();
-}
-
-function updateMainPhoto() {
-  const photo = currentPhotos[currentPhotoIndex];
-  const id = encodeURIComponent(currentProperty.id);
-  const src = `/api/photo/${id}/${encodeURIComponent(photo)}`;
-  const img = document.getElementById('mainPhoto');
-  if (img) img.src = src;
-
-  // Update download links (original + web for the current image)
-  const dlOrig = document.getElementById('dlOriginal');
-  const dlWeb = document.getElementById('dlWeb');
-  if (dlOrig) dlOrig.href = `/api/original/${id}/${encodeURIComponent(photo)}`;
-  if (dlWeb) dlWeb.href = src;
-
-  // Update counter
-  const counter = document.querySelector('.gallery-counter');
-  if (counter) counter.textContent = `${currentPhotoIndex + 1} / ${currentPhotos.length}`;
-
-  // Update active thumb
-  document.querySelectorAll('.gallery-thumb').forEach((t, i) => {
-    t.classList.toggle('active', i === currentPhotoIndex);
-  });
-
-  // Scroll active thumb into view
-  const activeThumb = document.querySelector('.gallery-thumb.active');
-  if (activeThumb) activeThumb.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-
-  // Preload the adjacent photos (prev/next) so slider navigation is instant
-  preloadAdjacent();
-}
-
-function preloadAdjacent() {
-  const id = encodeURIComponent(currentProperty ? currentProperty.id : '');
-  const pre = [currentPhotoIndex - 1, currentPhotoIndex + 1]
-    .filter(i => i >= 0 && i < currentPhotos.length)
-    .filter(i => i !== currentPhotoIndex);
-  pre.forEach(i => {
-    const link = document.createElement('link');
-    link.rel = 'preload';
-    link.as = 'image';
-    link.href = `/api/photo/${id}/${encodeURIComponent(currentPhotos[i])}`;
-    document.head.appendChild(link);
-  });
-}
-
-function toggleFullscreen() {
-  const img = document.getElementById('mainPhoto');
-  if (!img) return;
-  if (document.fullscreenElement) {
-    document.exitFullscreen();
-  } else {
-    img.requestFullscreen().catch(() => {});
-  }
-}
-
-// ── Visibility Toggle ─────────────────────────────
-
-async function toggleVisibility(id) {
-  const prop = properties.find(p => p.id === id);
-  if (!prop) return;
-
-  prop.visibility = prop.visibility === 'private' ? 'public' : 'private';
-
+async function uploadPhotos(files) {
+  const status = document.getElementById('uploadStatus');
+  const id = currentProperty ? currentProperty.id : null;
+  if (!id || !files || files.length === 0) return;
+  const picked = Array.from(files);
+  if (status) status.textContent = `جارٍ الرفع (${picked.length})…`;
   try {
-    const res = await fetch(`/api/properties/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ visibility: prop.visibility }),
-    });
+    const fd = new FormData();
+    picked.forEach(f => fd.append('photos', f, f.name));
+    const res = await fetch(`/api/properties/${encodeURIComponent(id)}/photos/upload`, { method: 'POST', body: fd });
     if (res.status === 401) { window.location.href = '/login'; return; }
-    if (!res.ok) throw new Error('save failed');
-    renderModal();
-    toast(prop.visibility === 'private' ? '🔒 تم تغيير إلى خاص' : '🌐 تم تغيير إلى عام');
-  } catch (e) {
-    // Revert on error
-    prop.visibility = prop.visibility === 'private' ? 'public' : 'private';
-    toast('❌ خطأ في الحفظ');
-  }
-}
-
-// ── Folder Picker (manual photo assignment) ─────────
-
-async function openFolderPicker() {
-  _pickerContext = 'property';
-  const picker = document.getElementById('folderPicker');
-  const body = document.getElementById('folderPickerBody');
-  body.innerHTML = '<div class="loading">جاري تحميل المجلدات...</div>';
-  picker.classList.remove('hidden');
-  document.body.style.overflow = 'hidden';
-  try {
-    const res = await fetch('/api/folders');
-    if (res.status === 401) { window.location.href = '/login'; return; }
-    const folders = await res.json();
-    renderFolderPicker(folders);
-  } catch (e) {
-    body.innerHTML = '<div class="no-photos-placeholder">تعذر تحميل المجلدات</div>';
-  }
-}
-
-// Folder chooser for the ADD-property flow (no property exists yet).
-async function openAddFolderPicker() {
-  _pickerContext = 'add';
-  const picker = document.getElementById('folderPicker');
-  const body = document.getElementById('folderPickerBody');
-  body.innerHTML = '<div class="loading">جاري تحميل المجلدات...</div>';
-  picker.classList.remove('hidden');
-  try {
-    const res = await fetch('/api/folders');
-    if (res.status === 401) { window.location.href = '/login'; return; }
-    const folders = await res.json();
-    renderFolderPicker(folders);
-  } catch (e) {
-    body.innerHTML = '<div class="no-photos-placeholder">تعذر تحميل المجلدات</div>';
-  }
-}
-
-function closeFolderPicker() {
-  document.getElementById('folderPicker').classList.add('hidden');
-  if (_pickerContext === 'add' || !currentProperty) document.body.style.overflow = '';
-}
-
-function renderFolderPicker(folders) {
-  const body = document.getElementById('folderPickerBody');
-  const isAdd = _pickerContext === 'add';
-  const currentId = isAdd ? '__new__' : (currentProperty ? currentProperty.id : '');
-
-  // Selected folders that already have photos go first, then free folders, then
-  // folders already claimed by someone else.
-  const ordered = [...folders].sort((a, b) => {
-    const aH = a.claimedBy === currentId ? 0 : (a.claimedBy ? 2 : 1);
-    const bH = b.claimedBy === currentId ? 0 : (b.claimedBy ? 2 : 1);
-    return aH - bH || b.photoCount - a.photoCount;
-  });
-  _foldersCache = ordered;
-
-  let html = `<h3 class="edit-heading">${isAdd ? '📁 اختر مجلد صور للعقار الجديد' : '📁 إسناد مجلد صور'}</h3>`;
-  if (isAdd && addPropertyFolder) {
-    html += `<div class="folder-picked">✓ المحدد: ${esc(addPropertyFolder.split('\\').pop())}</div>`;
-  }
-  html += '<div class="folder-search"><input id="folderSearch" type="search" placeholder="🔍 ابحث عن مجلد..." autocomplete="off"></div>';
-  html += '<div class="folder-list" id="folderList">';
-  html += ordered.map((f, i) => {
-    const isOwn = f.claimedBy === currentId;
-    const isTaken = f.claimedBy && !isOwn;
-    const st = isOwn ? 'تفعيل' : (f.claimedBy ? `يُستخدم بواسطة ${esc(f.claimedBy)}` : `${f.photoCount} صورة`);
-    return `
-      <div class="folder-item ${isOwn ? 'active' : ''} ${isTaken ? 'taken' : ''}" onclick="assignFolder(${i}, ${f.photoCount})">
-        <div class="folder-item-name">${esc(f.name)}</div>
-        <div class="folder-item-meta">${isOwn ? '✓ الحالي' : (isTaken ? `⚠ ${esc(st)}` : esc(st))}</div>
-      </div>`;
-  }).join('');
-  html += '</div>';
-  body.innerHTML = html;
-
-  // Search filters in place
-  const search = document.getElementById('folderSearch');
-  search.addEventListener('input', () => {
-    const q = search.value.trim().toLowerCase();
-    document.getElementById('folderList').querySelectorAll('.folder-item').forEach(el => {
-      const name = (el.querySelector('.folder-item-name') || {}).textContent || '';
-      el.style.display = name.toLowerCase().includes(q) ? '' : 'none';
-    });
-  });
-}
-
-async function assignFolder(index, photoCount) {
-  const folders = await fetchFoldersCache();
-  const f = folders[index];
-  if (!f) return;
-
-  // Add-property context: just remember the chosen folder, close, and show it in
-  // the add-modal field. The actual pin is created server-side on POST.
-  if (_pickerContext === 'add') {
-    if (f.claimedBy) {
-      toast(`⚠ هذا المجلد مستخدم بواسطة ${f.claimedBy} — سيُنقل إلى العقار الجديد`);
-    }
-    addPropertyFolder = f.path;
-    closeFolderPicker();
-    const field = document.getElementById('addPhotosDir');
-    if (field) field.value = f.name;
-    toast(`📁 تم اختيار المجلد: ${f.name}`);
-    return;
-  }
-
-  const currentId = currentProperty ? currentProperty.id : '';
-  if (f.claimedBy && f.claimedBy !== currentId) {
-    if (!confirm(`هذا المجلد يستخدم حاليًا بواسطة العقار ${f.claimedBy}.\n\nهل تريد نقله إلى ${currentId}؟`)) return;
-  }
-  try {
-    const res = await fetch(`/api/properties/${encodeURIComponent(currentId)}/photos`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ photosDir: f.path }),
-    });
-    if (res.status === 401) { window.location.href = '/login'; return; }
-    if (res.status === 400) {
-      const err = await res.json();
-      toast(`❌ ${err.error || 'تعذر الإسناد'}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (status) { status.textContent = 'فشل الرفع'; status.style.color = 'var(--error)'; }
       return;
     }
-    if (!res.ok) throw new Error('assign failed');
-    const saved = await res.json();
-    _foldersCache = null;
-    const idx = properties.findIndex(x => x.id === saved.id);
-    if (idx !== -1) properties[idx] = saved;
-    currentProperty = saved;
-    toast(`✅ تم إسناد ${photoCount} صورة`);
-    closeFolderPicker();
-    closeModal();
-    openProperty(currentId);
-    renderGallery();
+    try {
+      const r = await fetch(`/api/photos/${encodeURIComponent(id)}`);
+      if (r.status !== 401) currentPhotos = await r.json();
+    } catch (_) {}
+    if (currentProperty) currentProperty.photoStamp = Date.now();
+    if (status) {
+      status.textContent = (data.uploaded || []).length
+        ? `رفع ${data.uploaded.length} صور بنجاح`
+        : 'لا صور جديدة (تنسيق غير مدعوم)';
+      status.style.color = 'var(--green)';
+    }
+    renderModal();
+    doFilter();
   } catch (e) {
-    toast('❌ خطأ في الإسناد');
+    if (status) { status.textContent = 'خطأ في الرفع'; status.style.color = 'var(--error)'; }
   }
 }
 
-let _foldersCache = null;
-async function fetchFoldersCache() {
-  if (!_foldersCache) {
-    const res = await fetch('/api/folders');
-    if (res.status === 401) { window.location.href = '/login'; return []; }
-    _foldersCache = await res.json();
+// ── Share (WhatsApp links + public share URLs) ────
+
+function describe(p, url) {
+  const lines = [];
+  lines.push(p.propertyName || p.owner || p.type || p.id);
+  if (p.type) lines.push(`النوع: ${p.type}`);
+  if (p.area) lines.push(`المساحة: ${p.area} م²`);
+  const price = formatPrice(p);
+  if (price) lines.push(`السعر: ${price}`);
+  if (p.location) lines.push(`الموقع: ${p.location}`);
+  if (p.phone) lines.push(`الاتصال: ${p.phone}`);
+  if (url) lines.push(url);
+  return lines.join('\n');
+}
+
+async function shareUrlOf(id) {
+  try {
+    const r = await fetch(`/api/share/${encodeURIComponent(id)}`, { method: 'POST' });
+    if (!r.ok) return '';
+    const d = await r.json();
+    if (GALLERY_BASE) return `${GALLERY_BASE}/share/${d.token}`;
+    return d.url;
+  } catch (_) { return ''; }
+}
+
+async function waProperty(event, id) {
+  if (event) event.stopPropagation();
+  const p = properties.find(x => x.id === id);
+  if (!p) return;
+  const url = await shareUrlOf(id);
+  const text = describe(p, url);
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+}
+
+async function shareWhatsApp(id) {
+  const p = properties.find(x => x.id === id);
+  if (!p) return;
+  const url = await shareUrlOf(id);
+  const text = describe(p, url);
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+}
+
+async function shareProperty(event, id) {
+  if (event) event.stopPropagation();
+  const p = properties.find(x => x.id === id);
+  if (!p) return;
+  closeShareMenu();
+
+  const x = event ? event.clientX : Math.round(window.innerWidth / 2);
+  const y = event ? event.clientY : Math.round(window.innerHeight / 2);
+
+  const menu = document.createElement('div');
+  menu.className = 'share-menu';
+  menu.innerHTML = `
+    <div class="share-menu-title">🔗 مشاركة العقار</div>
+    <div class="share-menu-subtitle">${esc(p.id)} — ${esc(p.propertyName || p.owner || p.type || '')}</div>
+    <button class="share-menu-item share-menu-primary" id="smShare">
+      <span class="share-menu-ico">📤</span><span><b>مشاركة عبر النظام</b><small>الأفضل على الهاتف</small></span>
+    </button>
+    <button class="share-menu-item share-menu-primary" id="smWa" style="margin-top:4px">
+      <span class="share-menu-ico">💬</span><span><b>إرسال عبر واتساب</b><small>مع نص ملخص العقار</small></span>
+    </button>
+    <button class="share-menu-item" id="smCopy">
+      <span class="share-menu-ico">📋</span><span><b>نسخ الرابط</b></span>
+    </button>
+    <input class="link-url" id="smUrl" readonly>
+    <div class="share-menu-hint">الرابط يفتح صورًا كاملة بدون كلمة مرور (يتطلب: عام + صور)</div>`;
+  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - 290)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - 300)) + 'px';
+  document.body.appendChild(menu);
+  _shareMenu = menu;
+
+  const url = await shareUrlOf(id);
+  const urlEl = menu.querySelector('#smUrl');
+  if (urlEl) urlEl.value = url;
+  const text = describe(p, url);
+
+  menu.querySelector('#smShare').addEventListener('click', async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'عقار TerraFlow', text, url: url || undefined });
+      } catch (_) {}
+    } else {
+      copyText(text);
+    }
+  });
+  menu.querySelector('#smWa').addEventListener('click', () => {
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  });
+  menu.querySelector('#smCopy').addEventListener('click', () => copyText(url));
+
+  menu.addEventListener('click', e => e.stopPropagation());
+  setTimeout(() => {
+    document.addEventListener('click', dismissShareMenu);
+  }, 0);
+}
+
+function dismissShareMenu() {
+  closeShareMenu();
+  document.removeEventListener('click', dismissShareMenu);
+}
+
+function closeShareMenu() {
+  if (_shareMenu) {
+    _shareMenu.remove();
+    _shareMenu = null;
   }
-  return _foldersCache;
+}
+
+function copyText(text) {
+  if (!text) { toast('⚠️ لا يوجد رابط — اجعل العقار عامًا'); return; }
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(() => toast('📋 تم النسخ'), () => fallbackCopy(text));
+  } else {
+    fallbackCopy(text);
+  }
+}
+
+function fallbackCopy(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); toast('📋 تم النسخ'); } catch (e) {}
+  ta.remove();
+}
+
+// ── Multi-select (send several properties) ────────
+
+function toggleSelectMode() {
+  selectMode = !selectMode;
+  const btn = document.getElementById('selectBtn');
+  const label = document.getElementById('selectBtnLabel');
+  if (btn) btn.classList.toggle('active', selectMode);
+  if (label) label.textContent = selectMode ? 'إلغاء التحديد' : 'تحديد';
+  renderGallery();
+}
+
+function toggleSelect(el, id) {
+  if (selected.has(id)) selected.delete(id);
+  else selected.add(id);
+  const card = el ? el.closest('.property-card') : null;
+  if (card) card.classList.toggle('sel', selected.has(id));
+  updateSelBar();
+}
+
+function updateSelBar() {
+  const bar = document.getElementById('selBar');
+  const count = document.getElementById('selCount');
+  if (!bar) return;
+  if (selectMode && selected.size) {
+    bar.classList.remove('hidden');
+    if (count) count.textContent = selected.size;
+  } else {
+    bar.classList.add('hidden');
+  }
+}
+
+async function waSelected() {
+  const lines = [];
+  for (const id of selected) {
+    const p = properties.find(x => x.id === id);
+    if (!p) continue;
+    const url = await shareUrlOf(id);
+    lines.push(describe(p, ''));
+    if (url) lines.push(url);
+    lines.push('');
+  }
+  const text = lines.join('\n');
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+}
+
+async function copySelectedLinks() {
+  const lines = [];
+  for (const id of selected) {
+    const p = properties.find(x => x.id === id);
+    if (!p) continue;
+    const url = await shareUrlOf(id);
+    lines.push(`${p.propertyName || p.owner || p.type || id}: ${url}`);
+  }
+  copyText(lines.join('\n'));
+}
+
+// ── Export CSV ────────────────────────────────────
+
+function exportCsv() {
+  const cols = ['id', 'النوع', 'الحالة', 'السعر (نصي)', 'السعر (رقمي)', 'المساحة م²', 'الموقع', 'المالك', 'البائع', 'الهاتف', 'الاسم', 'البيان/الوصف', 'الرؤية', 'الفرع'];
+  const escCsv = v => {
+    const s = v == null ? '' : String(v);
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  let out = '\uFEFF' + cols.join(',') + '\r\n';
+  filtered.forEach(p => {
+    out += [p.id, p.type, p.status, p.priceOriginal, p.priceNum, p.area, p.location, p.owner, p.seller, p.phone, p.propertyName, p.notes, p.visibility, branchNames[p.branchId] || p.branchName || '']
+      .map(escCsv).join(',') + '\r\n';
+  });
+  const blob = new Blob([out], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  a.href = URL.createObjectURL(blob);
+  a.download = `TerraFlow-${stamp}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast(`📄 تم تصدير ${filtered.length} عقار`);
+}
+
+// ── Live Sync (light polling) ─────────────────────
+
+function startSync() {
+  setInterval(tick, SYNC_MS);
+}
+
+async function tick() {
+  try {
+    const res = await fetch('/api/properties');
+    if (res.status === 401) return;
+    if (!res.ok) return;
+    const data = await res.json();
+    properties = data;
+    data.forEach(p => {
+      if (p.branchId && !branchNames[p.branchId]) branchNames[p.branchId] = p.branchName || p.branchId || '';
+    });
+    if (currentProperty) {
+      const fresh = data.find(p => p.id === currentProperty.id);
+      if (fresh) currentProperty = fresh;
+    }
+    buildFilters();
+    doFilter();
+  } catch (_) {}
 }
 
 // ── Keyboard ──────────────────────────────────────
 
 function setupKeyboard() {
   document.addEventListener('keydown', (e) => {
-    // Ctrl+K → focus search
     if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
       e.preventDefault();
-      document.getElementById('searchInput').focus();
+      const input = document.getElementById('searchInput');
+      if (input) input.focus();
     }
-    // Escape → close the top-most open modal
     if (e.key === 'Escape') {
       const add = document.getElementById('addModal');
       const picker = document.getElementById('folderPicker');
+      const del = document.getElementById('deleteModal');
       if (add && !add.classList.contains('hidden')) { closeAddProperty(); return; }
       if (picker && !picker.classList.contains('hidden')) { closeFolderPicker(); return; }
+      if (del && !del.classList.contains('hidden')) { closeDeleteModal(); return; }
+      closeShareMenu();
       closeModal();
     }
-    // Arrow keys in modal
     if (currentProperty && currentPhotos.length > 1) {
       if (e.key === 'ArrowLeft') nextPhoto();
       if (e.key === 'ArrowRight') prevPhoto();
@@ -1003,13 +1499,21 @@ function setupKeyboard() {
 // ── Helpers ───────────────────────────────────────
 
 function formatPrice(p) {
-  if (p.priceOriginal) return esc(p.priceOriginal) + (p.priceType === 'per_m2' ? ' /م²' : '');
-  if (p.priceNum) return Number(p.priceNum).toLocaleString('ar-DZ') + ' دج';
-  return 'السعر غير محدد';
+  if (p.priceOriginal && String(p.priceOriginal).trim()) {
+    return String(p.priceOriginal).trim() + (p.priceType === 'per_m2' ? ' /م²' : '');
+  }
+  if (p.priceNum != null && !isNaN(Number(p.priceNum))) {
+    return Number(p.priceNum).toLocaleString('ar-DZ') + ' دج';
+  }
+  return '';
+}
+
+function folderName(path) {
+  return String(path).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
 }
 
 function esc(s) {
-  if (!s) return '';
+  if (s == null) return '';
   const d = document.createElement('div');
   d.textContent = String(s);
   return d.innerHTML;

@@ -4,16 +4,19 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>تسجيل الدخول — TerraFlow Gallery</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap">
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
   :root {
-    --bg:#0a0d14; --surface:rgba(255,255,255,0.03); --surface-2:rgba(255,255,255,0.06);
-    --border:rgba(255,255,255,0.08); --text:#eef2f8; --text-2:#a7b0c2; --text-3:#6b7486;
+    --bg:#0a0d14; --surface:rgba(255,255,255,0.035); --surface-2:rgba(255,255,255,0.06);
+    --border:rgba(255,255,255,0.09); --text:#eef2f8; --text-2:#a7b0c2; --text-3:#6b7486;
     --accent:#2dd4bf; --accent-2:#38bdf8; --error:#f87171;
     --grad:linear-gradient(135deg,#2dd4bf,#38bdf8);
   }
   body {
-    font-family: 'Segoe UI', Tahoma, 'Inter', system-ui, sans-serif;
+    font-family: 'Tajawal', 'Segoe UI', Tahoma, 'Noto Kufi Arabic', 'Inter', system-ui, sans-serif;
     background:
       radial-gradient(900px 600px at 85% -10%, rgba(56,189,248,0.12), transparent 60%),
       radial-gradient(700px 500px at -10% 110%, rgba(45,212,191,0.09), transparent 55%),
@@ -22,32 +25,38 @@
     direction:rtl; color:var(--text); -webkit-font-smoothing:antialiased;
   }
   .login-box {
-    width:100%; max-width:380px; padding:40px 36px; border-radius:16px;
-    background:var(--surface); border:1px solid var(--border);
-    backdrop-filter:blur(14px); text-align:center;
-    box-shadow:0 30px 80px rgba(0,0,0,0.5);
+    width:100%; max-width:400px; padding:44px 38px; border-radius:20px;
+    background:rgba(15,20,31,0.7); border:1px solid var(--border);
+    backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);
+    text-align:center; position:relative; overflow:hidden;
+    box-shadow:0 30px 80px rgba(0,0,0,0.55);
+  }
+  .login-box::before {
+    content:''; position:absolute; top:0; left:0; right:0; height:1px;
+    background:linear-gradient(90deg, transparent, rgba(45,212,191,0.6), rgba(56,189,248,0.6), transparent);
   }
   .logo { width:64px; height:64px; margin:0 auto 18px; filter:drop-shadow(0 8px 24px rgba(45,212,191,0.22)); }
-  h1 { font-size:20px; font-weight:600; letter-spacing:-0.01em; }
+  h1 { font-size:20px; font-weight:700; letter-spacing:-0.01em; }
   .grad { background:var(--grad); -webkit-background-clip:text; background-clip:text; color:transparent; }
-  p.sub { font-size:13px; color:var(--text-2); margin:6px 0 28px; }
+  p.sub { font-size:13px; color:var(--text-2); margin:8px 0 30px; line-height:1.6; }
   input[type=password] {
-    width:100%; padding:13px 16px; border:1px solid var(--border); border-radius:10px;
+    width:100%; padding:14px 16px; border:1px solid var(--border); border-radius:12px;
     font-size:16px; text-align:center; outline:none; font-family:inherit; direction:ltr;
     background:var(--surface-2); color:var(--text);
     transition:border .2s, box-shadow .2s;
   }
-  input[type=password]:focus { border-color:var(--accent); box-shadow:0 0 0 3px rgba(45,212,191,0.15); }
+  input[type=password]:focus { border-color:var(--accent); box-shadow:0 0 0 3px rgba(45,212,191,0.18); }
   button {
-    width:100%; margin-top:16px; padding:13px; border:none; border-radius:10px;
+    width:100%; margin-top:16px; padding:14px; border:none; border-radius:12px;
     background:var(--grad); color:#04121a; font-size:15px; font-weight:700; cursor:pointer;
-    font-family:inherit; transition:filter .2s, transform .05s;
+    font-family:inherit; box-shadow:0 8px 24px rgba(56,189,248,0.25);
+    transition:filter .2s, transform .05s, box-shadow .2s;
   }
-  button:hover { filter:brightness(1.08); }
+  button:hover { filter:brightness(1.08); box-shadow:0 10px 30px rgba(56,189,248,0.35); }
   button:active { transform:translateY(1px); }
   button:disabled { opacity:0.6; cursor:wait; }
-  .error { color:var(--error); font-size:13px; margin-top:12px; min-height:18px; }
-  .foot { margin-top:26px; font-size:11px; color:var(--text-3); }
+  .error { color:var(--error); font-size:13px; margin-top:14px; min-height:18px; }
+  .foot { margin-top:30px; font-size:11px; color:var(--text-3); letter-spacing:0.3px; }
 </style>
 </head>
 <body>
@@ -89,7 +98,15 @@
         body: JSON.stringify({ passcode: code })
       });
       if (r.ok) { window.location.href = '/'; }
-      else { err.textContent = 'الرمز غير صحيح'; input.value = ''; input.focus(); }
+      else if (r.status === 429) {
+        err.textContent = 'محاولات كثيرة — انتظر 15 دقيقة ثم أعد المحاولة';
+      } else {
+        let msg = 'الرمز غير صحيح';
+        try { const j = await r.json(); if (j && j.error && r.status !== 401) msg = j.error; } catch (_) {}
+        err.textContent = msg;
+        input.value = '';
+        input.focus();
+      }
     } catch (e) { err.textContent = 'خطأ في الاتصال'; }
     btn.disabled = false;
   }

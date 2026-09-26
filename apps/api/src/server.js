@@ -20,10 +20,35 @@ const BRANCHES_FILE = path.join(DATA_DIR, 'branches.json');
 const SYNC_LOG_FILE = path.join(DATA_DIR, 'sync-log.json');
 const MANUAL_MATCHES_FILE = path.join(DATA_DIR, 'manual-matches.json');
 const OVERRIDES_FILE = path.join(DATA_DIR, 'overrides.json');
+const TRASH_FILE = path.join(DATA_DIR, 'trash.json');
+const TRASH_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+const SHARE_TOKENS_FILE = path.join(DATA_DIR, 'share-tokens.json');
+
+// Resolve GALLERY_PUBLIC_URL at request time (so config file path works regardless of CWD)
+function getGalleryPublicUrl() {
+  let url = process.env.GALLERY_PUBLIC_URL || '';
+  if (!url) {
+    const configPath = path.join(DATA_DIR, 'gallery-config.json');
+    console.log('[CONFIG] Reading config from:', configPath);
+    console.log('[CONFIG] DATA_DIR:', DATA_DIR);
+    try {
+      const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      url = cfg.publicUrl || '';
+    } catch (e) {
+      console.log('[CONFIG] Failed to read config:', configPath, e.message);
+    }
+  }
+  const finalUrl = url || 'https://desktop-tnjs54f.tail98aba6.ts.net';
+  console.log('[CONFIG] GALLERY_PUBLIC_URL =', finalUrl);
+  return finalUrl;
+}
 
 app.use(express.json());
 // Do NOT auto-serve index.html for "/" — the gate handles it below.
-app.use(express.static(path.join(ROOT, 'apps', 'web', 'public'), { index: false }));
+app.use(express.static(path.join(ROOT, 'apps', 'web', 'public'), {
+  index: false,
+  setHeaders(res) { res.setHeader('Cache-Control', 'no-cache'); },  // always revalidate → no stale JS/CSS
+}));
 
 // ── Passcode authentication (simple shared office code) ──
 
@@ -159,15 +184,20 @@ function appendSyncLog(entry) {
 
 // ── Page routes ─────────────────────────────────────
 
+const noCache = { setHeaders: res => res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate') };
+
 app.get('/', (req, res) => {
-  if (isAuthed(req)) return res.sendFile(path.join(ROOT, 'apps', 'web', 'public', 'index.html'));
-  // Gate: unauthenticated users land on /login.
-  res.redirect('/login');
+  if (!isAuthed(req)) return res.redirect('/login');
+  const indexPath = path.join(ROOT, 'apps', 'web', 'public', 'index.html');
+  const html = fs.readFileSync(indexPath, 'utf8')
+    .replace('__GALLERY_PUBLIC_URL__', getGalleryPublicUrl());
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.send(html);
 });
 
 app.get('/login', (req, res) => {
   if (isAuthed(req)) return res.redirect('/');
-  res.sendFile(path.join(ROOT, 'apps', 'web', 'public', 'login.html'));
+  res.sendFile(path.join(ROOT, 'apps', 'web', 'public', 'login.html'), noCache);
 });
 
 app.get('/logout', (req, res) => {
@@ -177,9 +207,44 @@ app.get('/logout', (req, res) => {
   res.redirect('/login');
 });
 
+// ── Rate limiting for login attempts ─────────────────
+// Simple in-memory rate limiter: max 5 failed attempts per IP per 15 minutes.
+const loginAttempts = new Map(); // ip -> { count, resetAt }
+const LOGIN_MAX_ATTEMPTS = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+
+function checkLoginRateLimit(ip) {
+  const now = Date.now();
+  const record = loginAttempts.get(ip);
+  if (!record || now > record.resetAt) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+    return true;
+  }
+  if (record.count >= LOGIN_MAX_ATTEMPTS) return false;
+  record.count++;
+  return true;
+}
+
+function resetLoginRateLimit(ip) {
+  loginAttempts.delete(ip);
+}
+
+// Purge expired entries every 5 minutes
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, record] of loginAttempts) {
+    if (now > record.resetAt) loginAttempts.delete(ip);
+  }
+}, 5 * 60 * 1000);
+
 app.post('/api/login', (req, res) => {
+  const ip = req.ip || req.connection.remoteAddress || 'unknown';
+  if (!checkLoginRateLimit(ip)) {
+    return res.status(429).json({ error: 'too many attempts, try again later' });
+  }
   const { passcode } = req.body || {};
   if (String(passcode).trim() === PASSCODE) {
+    resetLoginRateLimit(ip);
     const tok = newToken();
     SESSION_TOKENS.add(tok);
     sessionExpiry[tok] = Date.now() + TOKEN_TTL;
@@ -203,26 +268,89 @@ function loadProperties() {
   }
 }
 
+let lastBackupAt = 0;
 function saveProperties() {
-  if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
-  const ts = new Date().toISOString().replace(/[:.]/g, '-');
-  fs.copyFileSync(PROPERTIES_FILE, path.join(BACKUP_DIR, `properties-${ts}.json`));
+  // At most one timestamped backup every 5 minutes — every PATCH/DELETE used to
+  // write a new file and data/backups/ grew without bound.
+  const now = Date.now();
+  if (fs.existsSync(PROPERTIES_FILE) && now - lastBackupAt > 5 * 60 * 1000) {
+    try {
+      if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      fs.copyFileSync(PROPERTIES_FILE, path.join(BACKUP_DIR, `properties-${ts}.json`));
+      lastBackupAt = now;
+      // Keep only the newest 50 backups.
+      const old = fs.readdirSync(BACKUP_DIR)
+        .filter(f => /^properties-.*\.json$/.test(f))
+        .sort();
+      while (old.length > 50) {
+        fs.unlinkSync(path.join(BACKUP_DIR, old.shift()));
+      }
+    } catch (e) {
+      console.error('[DB] backup failed:', e.message);
+    }
+  }
   fs.writeFileSync(PROPERTIES_FILE, JSON.stringify(properties, null, 2), 'utf8');
+}
+
+// ── Public share links ───────────────────────────────
+// A property gets a single unguessable token; the token's public endpoints let
+// anyone with the link view the optimized photos WITHOUT the passcode — this is
+// what makes the WhatsApp "share link" path usable from any browser/device.
+// Tokens are persisted to data/share-tokens.json so links survive restarts.
+let shareTokens = {}; // { "<propertyId>": { token, at } }
+function loadShareTokens() {
+  try {
+    if (fs.existsSync(SHARE_TOKENS_FILE)) {
+      const s = JSON.parse(fs.readFileSync(SHARE_TOKENS_FILE, 'utf8'));
+      if (s && typeof s === 'object') shareTokens = s;
+    }
+  } catch (e) {
+    console.error('[SHARE] Could not read share-tokens.json:', e.message);
+  }
+}
+function saveShareTokens() {
+  fs.writeFileSync(SHARE_TOKENS_FILE, JSON.stringify(shareTokens, null, 2), 'utf8');
+}
+function getShareToken(propId) {
+  const hit = shareTokens[propId];
+  if (hit && hit.token) return hit.token;
+  const token = crypto.randomBytes(18).toString('hex');
+  shareTokens[propId] = { token, at: new Date().toISOString() };
+  saveShareTokens();
+  return token;
+}
+function propByShareToken(token) {
+  for (const id of Object.keys(shareTokens)) {
+    if (shareTokens[id].token === token) {
+      const prop = properties.find(p => p.id === id);
+      if (prop) return prop;
+    }
+  }
+  return null;
 }
 
 // ── Manual overrides ledger ───────────────────────────
 // Records human edits + newly-added properties so import.js re-applies them on
 // top of the fresh Excel import every run — this is what makes edits/new
 // properties PERSIST in properties.json across daily re-imports.
-// shape: { edits: { "<propId>": { "<field>": value, ... } }, added: [ <propRecord> ] }
+// shape: { edits: { "<propId>": { "<field>": value, ... } }, added: [ <propRecord> ],
+//         remove: [ "<propId>" ], folderClaims: [ "<folder path>" ],
+//         unmatch: [ "<propId>" ] }
 function readOverrides() {
   try {
     if (fs.existsSync(OVERRIDES_FILE)) {
       const o = JSON.parse(fs.readFileSync(OVERRIDES_FILE, 'utf8'));
-      return { edits: o.edits || {}, added: Array.isArray(o.added) ? o.added : [] };
+      return {
+        edits: o.edits || {},
+        added: Array.isArray(o.added) ? o.added : [],
+        remove: Array.isArray(o.remove) ? o.remove : [],
+        folderClaims: Array.isArray(o.folderClaims) ? o.folderClaims : [],
+        unmatch: Array.isArray(o.unmatch) ? o.unmatch : [],
+      };
     }
   } catch (_) {}
-  return { edits: {}, added: [] };
+  return { edits: {}, added: [], remove: [], folderClaims: [], unmatch: [] };
 }
 function writeOverrides(o) {
   fs.writeFileSync(OVERRIDES_FILE, JSON.stringify(o, null, 2), 'utf8');
@@ -237,9 +365,56 @@ function recordEdit(propId, field, value) {
   writeOverrides(o);
 }
 
+// ── Trash (soft delete + 30-day restore) ─────────────
+// Removed properties are kept in trash.json with a deletion timestamp. After 30
+// days they are purged for good. Restoring within the window puts them back
+// with a new manual override so the daily import does not resurrect an Excel
+// row we deliberately removed.
+// shape: { removed: [ { deletedAt, prop, ... } ], autoPurged: n }
+function readTrash() {
+  try {
+    if (fs.existsSync(TRASH_FILE)) {
+      const t = JSON.parse(fs.readFileSync(TRASH_FILE, 'utf8'));
+      return { removed: Array.isArray(t.removed) ? t.removed : [], autoPurged: t.autoPurged || 0 };
+    }
+  } catch (_) {}
+  return { removed: [], autoPurged: 0 };
+}
+function writeTrash(t) {
+  fs.writeFileSync(TRASH_FILE, JSON.stringify(t, null, 2), 'utf8');
+}
+function purgeExpiredTrash() {
+  const t = readTrash();
+  const now = Date.now();
+  const alive = t.removed.filter(r => now - Date.parse(r.deletedAt) < TRASH_KEEP_MS);
+  if (alive.length !== t.removed.length) {
+    t.removed = alive;
+    t.autoPurged = (t.autoPurged || 0) + (t.removed.length === 0 ? 1 : 0);
+    writeTrash(t);
+    console.log(`[TRASH] Purged expired items (retained ${alive.length})`);
+  }
+}
+
 loadProperties();
 loadSyncConfig();
 loadSyncLog();
+loadShareTokens();
+
+// Auto-reload whenever import.js (the --watch pipeline) rewrites properties.json
+// — e.g. a photo folder or an Excel row was added. Keeps the website live without
+// a manual restart. Poll is cheapest and safe across Windows/Office file churn.
+let propsMtime = 0;
+try { propsMtime = fs.statSync(PROPERTIES_FILE).mtimeMs; } catch (_) {}
+setInterval(() => {
+  let m;
+  try { m = fs.statSync(PROPERTIES_FILE).mtimeMs; } catch (_) { return; }
+  if (m && m !== propsMtime) {
+    const prev = properties.length;
+    propsMtime = m;
+    loadProperties();
+    console.log(`[DB] properties.json changed — reloaded ${properties.length} properties (was ${prev})`);
+  }
+}, 1500);
 
 // Ensure every property carries a branchId. Existing (local) properties become
 // the default "central" branch until a real branch syncs in.
@@ -262,7 +437,101 @@ if (migratedBranchId) {
 // a cache entry is regenerated only when the source file is newer.
 
 const IMAGE_RE = /\.(jpg|jpeg|png|webp|heic|heif)$/i;
+const PRIORITY_DIRS = new Set(['logo', 'logos', 'processed', 'traitement']);
+
+// Collect every image inside a property folder RECURSIVELY. Photo folders often
+// hold subfolders ("logo", "processed", …); we dig all the way down until we find
+// images. Order: priority subfolders (logo/processed) first, then other
+// subfolders, then files at the top level.
+function collectPhotosRecursive(dir, depth = 0) {
+  const out = [];
+  if (depth > 5 || !fs.existsSync(dir)) return out;
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return out; }
+  const dirs = [], files = [];
+  for (const e of entries) {
+    if (e.isDirectory()) dirs.push(e.name);
+    else if (IMAGE_RE.test(e.name)) files.push(e.name);
+  }
+  dirs.sort((a, b) => {
+    const pa = PRIORITY_DIRS.has(a.toLowerCase()) ? 0 : 1;
+    const pb = PRIORITY_DIRS.has(b.toLowerCase()) ? 0 : 1;
+    return pa - pb || a.localeCompare(b, 'en');
+  });
+  for (const d of dirs) out.push(...collectPhotosRecursive(path.join(dir, d), depth + 1));
+  files.sort((a, b) => a.localeCompare(b, 'en'));
+  for (const f of files) out.push(path.join(dir, f));
+  return out;
+}
+
+function relativePhotoList(prop) {
+  if (!prop || !prop.photosDir || !fs.existsSync(prop.photosDir)) return [];
+  return collectPhotosRecursive(prop.photosDir).map(p => path.relative(prop.photosDir, p));
+}
+
+// The property's *displayed* photos come from ONE place only:
+//  1. a "logo"/"logos" subfolder  → its photos only
+//  2. a "processed"/"traitement" subfolder → its photos only
+//  3. no logo/processed → the NEWEST subfolder (by newest file date)
+//  4. no subfolders at all → root folder files
+// Used by /api/photos/:id and the property cover so the gallery shows ONLY that
+// folder's photos (never a mix of root + every subfolder).
+const SHARE_SOURCE_DIRS = ['logo', 'logos', 'processed', 'traitement'];
+function sourcePhotoList(prop) {
+  if (!prop || !prop.photosDir || !fs.existsSync(prop.photosDir)) return [];
+  const dir = prop.photosDir;
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return []; }
+  const subDirs = entries.filter(e => e.isDirectory()).map(d => d.name);
+
+  // 1) logo → logos → processed → traitement, in that order.
+  let chosen = null;
+  for (const name of SHARE_SOURCE_DIRS) {
+    const hit = subDirs.find(d => d.toLowerCase() === name);
+    if (hit) { chosen = hit; break; }
+  }
+
+  // 2) No logo/processed → the newest subfolder by newest image mtime.
+  if (!chosen && subDirs.length > 0) {
+    let best = null, bestMs = -1;
+    for (const d of subDirs) {
+      let maxMs = -1;
+      try {
+        const files = fs.readdirSync(path.join(dir, d));
+        for (const f of files) {
+          if (!IMAGE_RE.test(f)) continue;
+          try { const ms = fs.statSync(path.join(dir, d, f)).mtimeMs; if (ms > maxMs) maxMs = ms; } catch (_) {}
+        }
+      } catch (_) {}
+      if (maxMs > bestMs) { bestMs = maxMs; best = d; }
+    }
+    chosen = best;
+  }
+
+  const base = chosen ? path.join(dir, chosen) : dir;
+  let files;
+  try { files = fs.readdirSync(base); } catch (_) { return []; }
+  if (chosen) files = files.map(f => path.join(chosen, f));
+  return files
+    .filter(f => IMAGE_RE.test(path.basename(f)))
+    .sort((a, b) => a.localeCompare(b, 'en'));
+}
 const pendingCache = new Map();
+
+// Image processing is bounded to a few workers so a first page load (or a
+// property with dozens of photos) doesn't launch hundreds of sharp encodes at
+// once. Waiting jobs queue up and run as slots free.
+const IMG_SLOTS = 4;
+let imgActive = 0;
+const imgWaiters = [];
+function acquireImgSlot() {
+  if (imgActive < IMG_SLOTS) { imgActive++; return Promise.resolve(); }
+  return new Promise(res => imgWaiters.push(res));
+}
+function releaseImgSlot() {
+  const next = imgWaiters.shift();
+  if (next) next(); else imgActive--;
+}
 
 function cacheDestFor(sourcePath, size) {
   const key = crypto.createHash('sha1').update(String(sourcePath).toLowerCase()).digest('hex');
@@ -286,11 +555,12 @@ async function ensureCached(sourcePath, size) {
     // fast-fail if a previous attempt marked this source unprocessable
     const failFile = dest.replace(/\.jpg$/, '.fail');
     if (fs.existsSync(failFile)) throw new Error('cache-failed:' + sourcePath);
+    await acquireImgSlot();
     try {
       const opts = size === 'thumb'
         ? { width: 400 }
-        : { width: 1280, withoutEnlargement: true };
-      const quality = size === 'thumb' ? 72 : 70;
+        : { width: 1400, withoutEnlargement: true };
+      const quality = 82;
       const buf = await sharp(sourcePath, { failOn: 'none', density: 72 })
         // NOTE: no .rotate() → do NOT apply EXIF auto-rotation; keep photo orientation as-is
         .resize(opts)
@@ -311,6 +581,8 @@ async function ensureCached(sourcePath, size) {
         fs.writeFileSync(failFile, String(e && e.message || 'processing-failed'));
       } catch (_) {}
       throw e;
+    } finally {
+      releaseImgSlot();
     }
   })();
   pendingCache.set(dest, job);
@@ -318,19 +590,101 @@ async function ensureCached(sourcePath, size) {
   return job;
 }
 
-// Resolve a property photo to an actual file on disk. Returns null when unsafe/absent.
+// Background pre-warm: cache the cover (thumb + web) of every property that has
+// photos so the gallery and first modal open are already warm. Runs on boot and
+// can be re-triggered via POST /api/cache/prewarm after new photos arrive.
+function prewarmCache() {
+  let done = 0, failed = 0, skipped = 0;
+  for (const p of properties) {
+    if (!p.photosDir || !fs.existsSync(p.photosDir)) { skipped++; continue; }
+    let photos;
+    try { photos = collectPhotosRecursive(p.photosDir); } catch (_) { photos = []; }
+    if (photos.length === 0) { skipped++; continue; }
+    const fp = photos[0];
+    (async () => {
+      try {
+        await Promise.all([
+          ensureCached(fp, 'thumb'),
+          ensureCached(fp, 'web'),
+        ]);
+        done++;
+      } catch (_) {
+        failed++;
+      }
+    })();
+  }
+  const check = setInterval(() => {
+    const remaining = properties.filter(p => p.photosDir && fs.existsSync(p.photosDir)).length;
+    if (done + failed >= Math.max(0, remaining - skipped)) {
+      clearInterval(check);
+      console.log(`[CACHE] pre-warm finished: ${done} ok, ${failed} failed, ${skipped} empty`);
+    }
+  }, 2000);
+  console.log(`[CACHE] pre-warming covers for ${Math.max(0, properties.length - skipped)} properties…`);
+}
+
+// Latest photo mtime of a property (cheap TTL-cached) — used as a cache-busting
+// stamp on photo URLs so dropped photos appear without clearing the browser cache.
+// The photoStamp TTL is deliberately long (60s): /api/properties is polled every
+// 6s by the live-sync, and re-scanning every photo dir (collectPhotosRecursive +
+// stat) on each poll would burn CPU for no user-visible benefit.
+const photoStampTTL = 60000;
+const photoStampCache = new Map();
+function photoStampOf(p) {
+  if (!p || !p.photosDir) return 0;
+  const now = Date.now();
+  const hit = photoStampCache.get(p.id);
+  if (hit && now - hit.t < photoStampTTL) return hit.val;
+  let val = 0;
+  try {
+    for (const f of collectPhotosRecursive(p.photosDir)) {
+      const m = fs.statSync(f).mtimeMs;
+      if (m > val) val = m;
+    }
+  } catch (_) {}
+  photoStampCache.set(p.id, { t: now, val });
+  return val;
+}
+
+// Resolve a property photo to an actual file on disk. `filename` may include a
+// relative subpath (e.g. "logo/pic.jpg"); traversal outside photosDir is blocked.
 function resolvePhotoFile(prop, filename) {
   if (!prop || !prop.photosDir) return null;
-  const resolved = path.resolve(path.join(prop.photosDir, path.basename(filename)));
+  const rel = String(filename || '').replace(/\\/g, '/');
+  const safe = path.normalize(rel);
+  if (path.isAbsolute(safe) || safe === '..' || safe.startsWith('..' + path.sep)) return null;
+  const resolved = path.resolve(prop.photosDir, safe);
   const rootResolved = path.resolve(PHOTO_ROOT);
-  if (!resolved.startsWith(rootResolved)) return null;
-  if (!fs.existsSync(resolved)) return null;
+  if (resolved !== rootResolved && !resolved.startsWith(rootResolved + path.sep)) return null;
+  let st;
+  try { st = fs.statSync(resolved); } catch (_) { return null; }
+  if (!st.isFile()) return null;
   return resolved;
 }
 
-function streamFile(res, filePath, contentType) {
+// Stream an image file with aggressive HTTP caching + conditional requests.
+// Every photo URL is already version-busted by the client (?v=<photoStamp>),
+// so a versioned response may be marked immutable for the browser cache.
+// Non-versioned responses revalidate cheaply via ETag/Last-Modified (304).
+function streamFile(res, filePath, contentType, opts = {}) {
+  let st;
+  try { st = fs.statSync(filePath); } catch (_) { return res.status(404).send('Not found'); }
+  const etag = `"${Math.floor(st.mtimeMs).toString(16)}-${st.size.toString(16)}"`;
+  const req = res.req;
+  if (req) {
+    const inm = String(req.headers['if-none-match'] || '').split(',').map(s => s.trim());
+    if (inm.includes(etag) || inm.includes('*')) return res.status(304).end();
+    const ims = req.headers['if-modified-since'];
+    if (ims && st.mtimeMs) {
+      const t = Date.parse(ims);
+      if (isFinite(t) && Math.floor(st.mtimeMs / 1000) <= Math.floor(t / 1000)) return res.status(304).end();
+    }
+  }
   res.setHeader('Content-Type', contentType);
-  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.setHeader('ETag', etag);
+  if (st.mtime) res.setHeader('Last-Modified', new Date(st.mtime).toUTCString());
+  const maxAge = opts.immutable ? 31536000 : 86400;
+  res.setHeader('Cache-Control', `public, max-age=${maxAge}` + (opts.immutable ? ', immutable' : ''));
   fs.createReadStream(filePath).pipe(res);
 }
 
@@ -416,7 +770,10 @@ function parseMultipart(req, maxBytes = MAX_UPLOAD_BYTES) {
 
 // Get all properties (auth required)
 app.get('/api/properties', requireApiAuth, (req, res) => {
-  res.json(properties);
+  res.json(properties.map(p => {
+    const stamp = photoStampOf(p);
+    return stamp ? Object.assign({}, p, { photoStamp: stamp }) : p;
+  }));
 });
 
 // Get single property (auth required)
@@ -433,6 +790,7 @@ app.get('/api/properties/:id', requireApiAuth, (req, res) => {
 app.patch('/api/properties/:id', requireApiAuth, (req, res) => {
   const idx = properties.findIndex(p => p.id === req.params.id);
   if (idx === -1) return res.status(404).json({ error: 'Not found' });
+  const VALID_STATUSES = ['متوفر', 'محجوز', 'مباع', 'للإيجار', 'مؤرشف', 'متاح'];
   const allowed = [
     'visibility', 'notes', 'description', 'googleEarthUrl',
     'type', 'status', 'location', 'area', 'priceOriginal', 'priceNum',
@@ -442,8 +800,12 @@ app.patch('/api/properties/:id', requireApiAuth, (req, res) => {
   let changed = false;
   for (const key of allowed) {
     if (req.body[key] !== undefined) {
-      properties[idx][key] = req.body[key];
-      recordEdit(req.params.id, key, req.body[key]); // persist across re-import
+      let value = req.body[key];
+      if (key === 'status' && !VALID_STATUSES.includes(value)) {
+        value = 'متوفر'; // Default to available for invalid statuses
+      }
+      properties[idx][key] = value;
+      recordEdit(req.params.id, key, value); // persist across re-import
       changed = true;
     }
   }
@@ -493,6 +855,7 @@ app.post('/api/properties', requireApiAuth, (req, res) => {
     googleEarthUrl: body.googleEarthUrl || '',
     coords: body.coords || '',
     dateAdded: body.dateAdded || now.toISOString().slice(0, 10),
+    listedAt: body.dateAdded || now.toISOString().slice(0, 10),
     saleDate: body.saleDate || '',
     photosDir: null,
     visibility: body.visibility || 'private',
@@ -532,6 +895,126 @@ app.post('/api/properties', requireApiAuth, (req, res) => {
   res.status(201).json(prop);
 });
 
+// Delete a property. Two modes via `mode` query/body:
+//   mode=front        → soft delete: removes from the current list only. The
+//                       original Excel row will reappear on the next import.
+//   mode=db           → full delete + suppress further recovery from Excel.
+//                       Removed property goes to trash and can be restored for 30
+//                       days (POST /api/trash/:id/restore); after that it's purged.
+// Both are reversible from the trash within 30 days.
+app.delete('/api/properties/:id', requireApiAuth, (req, res) => {
+  purgeExpiredTrash();
+  const idx = properties.findIndex(p => p.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ error: 'Not found' });
+  const prop = properties[idx];
+  const mode = (req.body && req.body.mode) || req.query.mode || 'front';
+  const deletedAt = new Date().toISOString();
+
+  // Do not erase identity/branch source-of-truth for synced rows; only the
+  // removable fields are voided so this row stays distinct from a fresh import.
+  const removeFields = m => {
+    const voided = ['visibility', 'notes', 'description', 'owner', 'seller', 'phone', 'priceOriginal', 'priceNum', 'priceType', 'propertyName', 'area', 'location'];
+    for (const k of voided) delete prop[k];
+    delete prop.newMatch;
+    delete prop.folderDate;
+    prop.removed = { mode, deletedAt };
+    prop._fromExcel = m === 'front' || prop._fromExcel;
+  };
+
+  if (mode === 'db') {
+    properties.splice(idx, 1);
+    // Suppress recovery from the Excel ledger.
+    const o = readOverrides();
+    if (!o.remove) o.remove = [];
+    if (!o.remove.includes(prop.id)) o.remove.push(prop.id);
+    o.edits[prop.id] = o.edits[prop.id] || {};
+    o.edits[prop.id].removed = { mode, deletedAt };
+    o.added = (o.added || []).filter(p => p.id !== prop.id);
+    writeOverrides(o);
+    // Release any pinned photo folder so it never claims this property.
+    const manual = readManualMatches();
+    if (prop.photosDir && manual[prop.id]) { delete manual[prop.id]; writeManualMatches(manual); }
+    const t = readTrash();
+    t.removed.push({ deletedAt, mode: 'db', prop });
+    writeTrash(t);
+    saveProperties();
+    return res.json({ ok: true, id: prop.id, mode, trash: true, deletedAt });
+  }
+
+  // mode 'front' → keep the listing but clear its content so it vanishes from
+  // the active view; a fresh Excel import fills the row back in.
+  removeFields('front');
+  prop.updatedAt = deletedAt;
+  const t2 = readTrash();
+  t2.removed.push({ deletedAt, mode: 'front', prop: Object.assign({}, prop) });
+  writeTrash(t2);
+  saveProperties();
+  res.json({ ok: true, id: prop.id, mode, trash: true, deletedAt });
+});
+
+// List removable (trashed) properties within the 30-day window, newest first.
+app.get('/api/trash', requireApiAuth, (req, res) => {
+  purgeExpiredTrash();
+  const t = readTrash();
+  const now = Date.now();
+  const list = t.removed
+    .filter(r => now - Date.parse(r.deletedAt) < TRASH_KEEP_MS)
+    .map(r => ({
+      id: r.prop && r.prop.id,
+      mode: r.mode,
+      deletedAt: r.deletedAt,
+      daysLeft: Math.max(0, Math.ceil((TRASH_KEEP_MS - (now - Date.parse(r.deletedAt))) / 86400000)),
+      title: (r.prop && (r.prop.propertyName || r.prop.owner || r.prop.type)) || '',
+    }))
+    .sort((a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt));
+  res.json(list);
+});
+
+// Restore a trashed property within 30 days. Works for both modes.
+app.post('/api/trash/:id/restore', requireApiAuth, (req, res) => {
+  const t = readTrash();
+  const idx = t.removed.findIndex(r => r.prop && r.prop.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ error: 'Not found in trash' });
+  const entry = t.removed[idx];
+  if (Date.now() - Date.parse(entry.deletedAt) >= TRASH_KEEP_MS) {
+    t.removed.splice(idx, 1);
+    writeTrash(t);
+    return res.status(410).json({ error: 'Restore window expired' });
+  }
+  const restored = Object.assign({}, entry.prop);
+  delete restored.removed;
+  restored.updatedAt = new Date().toISOString();
+  restored.restoredAt = restored.updatedAt;
+
+  // If the listing still exists (front mode) restore its deleted fields.
+  const liveIdx = properties.findIndex(p => p.id === restored.id);
+  if (liveIdx !== -1) {
+    properties[liveIdx] = Object.assign(properties[liveIdx], restored);
+  } else {
+    properties.push(restored);
+  }
+
+  // Lift the removal suppression so the row/Excel link is active again.
+  const o = readOverrides();
+  o.remove = (o.remove || []).filter(id => id !== restored.id);
+  if (o.edits[restored.id] && o.edits[restored.id].removed) delete o.edits[restored.id].removed;
+  if (o.edits[restored.id] && Object.keys(o.edits[restored.id]).length === 0) delete o.edits[restored.id];
+  if (!o.edits[restored.id]) o.edits[restored.id] = {};
+  writeOverrides(o);
+
+  // If it had a manual photo pin, restore the claim too.
+  if (restored.photosDir) {
+    const manual = readManualMatches();
+    manual[restored.id] = restored.photosDir;
+    writeManualMatches(manual);
+  }
+
+  t.removed.splice(idx, 1);
+  writeTrash(t);
+  saveProperties();
+  res.json({ ok: true, id: restored.id });
+});
+
 // List available photo folders (for manual assignment). Auth required.
 app.get('/api/folders', requireApiAuth, (req, res) => {
   const claim = {};
@@ -546,7 +1029,7 @@ app.get('/api/folders', requireApiAuth, (req, res) => {
       const dir = path.join(PHOTO_ROOT, e.name);
       let photoCount = 0;
       try {
-        photoCount = fs.readdirSync(dir).filter(f => IMAGE_RE.test(f)).length;
+        photoCount = collectPhotosRecursive(dir).length;
       } catch (_) {}
       out.push({ path: dir, name: e.name, photoCount, claimedBy: claim[path.resolve(dir)] || null });
     }
@@ -590,11 +1073,16 @@ app.post('/api/properties/:id/photos', requireApiAuth, (req, res) => {
   }
   prop.photosDir = dirResolved;
   delete prop.ownerMismatchFlag;
+  delete prop.unmatched;
   prop.matchManual = true;
   prop.updatedAt = new Date().toISOString();
   const manual = readManualMatches();
   manual[prop.id] = dirResolved;
   writeManualMatches(manual);
+  // Manual assignment overrides any permanent unmatch block.
+  const o = readOverrides();
+  o.unmatch = o.unmatch.filter(id => id !== prop.id);
+  writeOverrides(o);
   saveProperties();
   res.json(prop);
 });
@@ -616,42 +1104,92 @@ app.delete('/api/properties/:id/photos', requireApiAuth, (req, res) => {
   res.json(prop);
 });
 
-// List photos for a property
+// UNMATCH a property from a wrongly-attached photo folder — PERMANENT.
+// Removes the folder link AND records the property id in overrides.unmatch so
+// the auto-matcher never re-links it on the next import. The user can still
+// manually assign a folder later (POST /api/properties/:id/photos), which
+// clears the block (manual choice always wins).
+app.post('/api/properties/:id/unmatch', requireApiAuth, (req, res) => {
+  const prop = properties.find(p => p.id === req.params.id);
+  if (!prop) return res.status(404).json({ error: 'Not found' });
+  prop.photosDir = null;
+  delete prop.matchManual;
+  delete prop.ownerMismatchFlag;
+  prop.unmatched = true;
+  prop.updatedAt = new Date().toISOString();
+  const manual = readManualMatches();
+  if (manual[prop.id]) {
+    delete manual[prop.id];
+    writeManualMatches(manual);
+  }
+  const o = readOverrides();
+  if (!o.unmatch.includes(prop.id)) o.unmatch.push(prop.id);
+  writeOverrides(o);
+  saveProperties();
+  res.json(prop);
+});
+
+// List photos for a property (recursive — includes subfolder photos like
+// "logo"/"processed", priority folders first so they appear first in the modal).
 app.get('/api/photos/:propertyId', requireApiAuth, (req, res) => {
   const prop = properties.find(p => p.id === req.params.propertyId);
   if (!prop || !prop.photosDir) return res.json([]);
-
-  const dir = prop.photosDir;
-  if (!fs.existsSync(dir)) return res.json([]);
-
   try {
-    const files = fs.readdirSync(dir)
-      .filter(f => /\.(jpg|jpeg|png|heic|webp)$/i.test(f))
-      .sort((a, b) => {
-        // Sort by date-like patterns in filename, fallback alphabetical
-        return a.localeCompare(b, 'en');
-      });
-    res.json(files);
+    if (req.query.all === '1') return res.json(relativePhotoList(prop));
+    res.json(sourcePhotoList(prop));
   } catch (e) {
     res.json([]);
   }
 });
 
+// Return metadata about immediate subfolders in a property's photo directory.
+// Used by the WhatsApp share to pick the best photo source: logo/processed first,
+// then the newest subfolder, then root only if no subfolders exist.
+app.get('/api/photos/:propertyId/subfolders', requireApiAuth, (req, res) => {
+  const prop = properties.find(p => p.id === req.params.propertyId);
+  if (!prop || !prop.photosDir) return res.json([]);
+  const dir = prop.photosDir;
+  if (!fs.existsSync(dir)) return res.json([]);
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return res.json([]); }
+  const subs = [];
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    const subDir = path.join(dir, e.name);
+    let newestMs = 0, count = 0;
+    try {
+      const files = fs.readdirSync(subDir);
+      for (const f of files) {
+        if (!IMAGE_RE.test(f)) continue;
+        count++;
+        try {
+          const ms = fs.statSync(path.join(subDir, f)).mtimeMs;
+          if (ms > newestMs) newestMs = ms;
+        } catch (_) {}
+      }
+    } catch (_) {}
+    if (count > 0) subs.push({ name: e.name, count, newestMs });
+  }
+  subs.sort((a, b) => b.newestMs - a.newestMs);
+  res.json(subs);
+});
+
 // Serve an optimized photo.
 // - default            → web image (max 1800px) for the gallery viewer
 // - ?size=thumb        → thumbnail (400px) for cards / thumbnail strip
-app.get('/api/photo/:propertyId/:filename', requireApiAuth, async (req, res) => {
+// filename may be a relative subpath ("logo/pic.jpg"), hence the catch-all route.
+app.get('/api/photo/:propertyId/*', requireApiAuth, async (req, res) => {
   const prop = properties.find(p => p.id === req.params.propertyId);
-  const filePath = resolvePhotoFile(prop, req.params.filename);
+  const filePath = resolvePhotoFile(prop, req.params[0]);
   if (!filePath) return res.status(404).send('Not found');
 
   const size = req.query.size === 'thumb' ? 'thumb' : 'web';
   try {
     const cached = await ensureCached(filePath, size);
-    return streamFile(res, cached, 'image/jpeg');
+    return streamFile(res, cached, 'image/jpeg', { immutable: !!req.query.v });
   } catch (e) {
     // Could not optimize (e.g. corrupt HEIC) → fall back to the original bytes
-    return streamFile(res, filePath, mimeFor(filePath));
+    return streamFile(res, filePath, mimeFor(filePath), { immutable: !!req.query.v });
   }
 });
 
@@ -662,24 +1200,62 @@ app.get('/api/photo/:propertyId', requireApiAuth, async (req, res) => {
   const dir = prop.photosDir;
   if (!fs.existsSync(dir)) return res.status(404).send('No photos');
 
-  let files = [];
-  try {
-    files = fs.readdirSync(dir).filter(f => IMAGE_RE.test(f));
-  } catch (e) {
-    return res.status(404).send('Error reading photos');
-  }
-  if (files.length === 0) return res.status(404).send('No photos');
+  const photos = sourcePhotoList(prop);
+  if (photos.length === 0) return res.status(404).send('No photos');
 
-  const filePath = path.join(dir, files[0]);
+  const coverRel = prop.coverPhoto && photos.includes(prop.coverPhoto)
+    ? prop.coverPhoto
+    : photos[0];
+  const filePath = path.join(prop.photosDir, coverRel);
   const resolved = path.resolve(filePath);
   if (!resolved.startsWith(path.resolve(PHOTO_ROOT))) return res.status(403).send('Forbidden');
 
   try {
     const cached = await ensureCached(filePath, 'thumb');
-    return streamFile(res, cached, 'image/jpeg');
+    return streamFile(res, cached, 'image/jpeg', { immutable: true });
   } catch (e) {
-    return streamFile(res, filePath, mimeFor(filePath));
+    return streamFile(res, filePath, mimeFor(filePath), { immutable: true });
   }
+});
+
+// Set the card cover to a specific photo (relative path already in the list).
+app.post('/api/properties/:id/cover', requireApiAuth, (req, res) => {
+  const prop = properties.find(p => p.id === req.params.id);
+  if (!prop) return res.status(404).json({ error: 'Not found' });
+  const file = String((req.body && req.body.file) || '').replace(/\\/g, '/');
+  if (!file) return res.status(400).json({ error: 'file required' });
+  const abs = resolvePhotoFile(prop, file);
+  if (!abs) return res.status(404).json({ error: 'Photo not found' });
+  prop.coverPhoto = path.relative(prop.photosDir, abs).replace(/\\/g, '/');
+  prop.updatedAt = new Date().toISOString();
+  photoStampCache.delete(prop.id);
+  saveProperties();
+  res.json({ ok: true, coverPhoto: prop.coverPhoto });
+});
+
+// Delete a single photo — moved to data/photo-trash/ (recoverable), not unlinked.
+app.delete('/api/properties/:id/photo/*', requireApiAuth, (req, res) => {
+  const prop = properties.find(p => p.id === req.params.id);
+  if (!prop) return res.status(404).json({ error: 'Not found' });
+  const abs = resolvePhotoFile(prop, req.params[0]);
+  if (!abs) return res.status(404).json({ error: 'Photo not found' });
+  const trashDir = path.join(DATA_DIR, 'photo-trash', prop.id);
+  try {
+    fs.mkdirSync(trashDir, { recursive: true });
+    const base = path.basename(abs);
+    const dest = path.join(trashDir, `${Date.now()}-${base}`);
+    fs.renameSync(abs, dest);
+  } catch (e) {
+    return res.status(500).json({ error: e.message });
+  }
+  if (prop.coverPhoto) {
+    const rel = path.relative(prop.photosDir, abs).replace(/\\/g, '/');
+    if (prop.coverPhoto === rel) delete prop.coverPhoto;
+  }
+  prop.updatedAt = new Date().toISOString();
+  photoStampCache.delete(prop.id);
+  saveProperties();
+  res.json({ ok: true, photos: relativePhotoList(prop) });
 });
 
 // Upload photos for a property (multipart/form-data). Files are written into the
@@ -756,16 +1332,180 @@ app.post('/api/properties/:id/photos/upload', requireApiAuth, async (req, res) =
   res.json({ uploaded: accepted, photos: list, photosDir: prop.photosDir });
 });
 
-// Download the ORIGINAL photo (never the optimized version)
-app.get('/api/original/:propertyId/:filename', requireApiAuth, (req, res) => {
+// Download the ORIGINAL photo (never the optimized version).
+// filename may be a relative subpath, hence the catch-all route.
+app.get('/api/original/:propertyId/*', requireApiAuth, (req, res) => {
   const prop = properties.find(p => p.id === req.params.propertyId);
-  const filePath = resolvePhotoFile(prop, req.params.filename);
+  const filePath = resolvePhotoFile(prop, req.params[0]);
   if (!filePath) return res.status(404).send('Not found');
 
   const safe = path.basename(filePath);
   const enc = encodeURIComponent(safe).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
   res.setHeader('Content-Disposition', `attachment; filename="${safe}"; filename*=UTF-8''${enc}`);
   res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('Content-Type', mimeFor(filePath));
+  fs.createReadStream(filePath).pipe(res);
+});
+
+// ── Public share links (no passcode needed) ──────────
+// POST /api/share/:propertyId  → returns { token, url } (authed)
+// GET  /share/:token           → standalone gallery page anyone can open
+// GET  /api/public/share/:token→ JSON { id, title, files }
+// GET  /api/public/share/:token/photo/*      → optimized web JPEG
+// GET  /api/public/share/:token/original/*   → original bytes (attachment)
+
+const SHARE_PAGE = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0d1f17">
+<title>مشاركة معرض العقار</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap">
+<style>
+  :root{--bg:#0d1f17;--card:#14301f;--text:#e8f3ec;--muted:#9fb8a8;--accent:#34d399;}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:'Tajawal','Segoe UI',Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
+  .wrap{max-width:960px;margin:0 auto;padding:20px}
+  h1{font-size:1.4rem;color:var(--accent);margin-bottom:4px}
+  .sub{color:var(--muted);font-size:.85rem;margin-bottom:16px}
+  .det{background:var(--card);border:1px solid rgba(52,211,153,.15);border-radius:14px;padding:12px 16px;margin-bottom:18px}
+  .det .row{display:grid;grid-template-columns:120px 1fr;gap:8px;padding:5px 0;border-bottom:1px dashed rgba(159,184,168,.12);font-size:.95rem}
+  .det .row:last-child{border-bottom:none}
+  .det .k{color:var(--muted)}
+  .det .v{color:var(--text);font-weight:500;white-space:pre-wrap;word-break:break-word}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+  .item{background:var(--card);border-radius:12px;overflow:hidden;border:1px solid rgba(52,211,153,.15)}
+  .item img{width:100%;height:180px;object-fit:cover;display:block;background:#0a2416}
+  .empty{padding:60px 10px;text-align:center;color:var(--muted)}
+  .footer{color:var(--muted);font-size:.72rem;margin-top:18px;text-align:center}
+</style>
+</head>
+<body><div class="wrap">
+  <h1 id="t">معرض العقار</h1>
+  <div class="sub" id="s">جارٍ التحميل…</div>
+  <div id="d" class="det" style="display:none"></div>
+  <div class="grid" id="g"></div>
+  <div class="footer">نُشر عبر نظام TerraFlow</div>
+</div>
+<script>
+(function(){
+  var T='/api/public/share/';
+  (function(){var m=location.pathname.match(/([a-f0-9]{32,64})\/?$/i);if(m)T+=m[1];})();
+  function esc(x){return String(x==null?'':x).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function rows(d){
+    if(!d) return '';
+    var R=[];
+    if(d.status) R.push(['الحالة',d.status]);
+    if(d.type) R.push(['النوع',d.type]);
+    if(d.area) R.push(['المساحة',d.area+' م²']);
+    var price=d.priceOriginal ? (d.priceOriginal+(d.priceType==='per_m2'?' /م²':''))
+      : (d.priceNum?Number(d.priceNum).toLocaleString('ar-DZ')+' دج':'');
+    if(price) R.push(['السعر',price]);
+    if(d.location) R.push(['الموقع',d.location]);
+    if(d.owner) R.push(['المالك',d.owner]);
+    if(d.seller&&d.seller!=='مع المالك') R.push(['البائع',d.seller]);
+    if(d.phone) R.push(['الهاتف',d.phone]);
+    if(d.notes) R.push(['البيان',d.notes]);
+    if(d.saleDate) R.push(['تاريخ البيع',d.saleDate]);
+    R.push(['المرجع',d.id||'']);
+    var h='';R.forEach(function(r){h+='<div class="row"><div class="k">'+esc(r[0])+'</div><div class="v">'+esc(r[1])+'</div></div>';});
+    return h;
+  }
+  fetch(T).then(function(r){return r.ok?r.json():Promise.reject(r.status)})
+    .then(function(d){
+      document.title=(d.title||'معرض العقار')+' — TerraFlow';
+      document.getElementById('t').textContent=d.title||'معرض العقار';
+      document.getElementById('s').textContent=d.count+' صورة'+(d.at?(' • '+d.at):'');
+      var dh=rows(d.details);
+      if(dh){var dd=document.getElementById('d');dd.innerHTML=dh;dd.style.display='block';}
+      var g=document.getElementById('g');
+      if(!d.files||!d.files.length){g.innerHTML='<div class="empty">لا توجد صور</div>';return}
+      d.files.forEach(function(f){
+        var a=document.createElement('a');a.className='item';
+        a.href=T+'/original/'+encodeURIComponent(f);
+        a.target='_blank';
+        var img=document.createElement('img');
+        img.loading='lazy';
+        img.src=T+'/photo/'+encodeURIComponent(f);
+        img.alt='';
+        a.appendChild(img);g.appendChild(a);
+      });
+    })
+    .catch(function(){document.getElementById('s').textContent='تعذر تحميل المعرض — رابط غير صالح.'});
+})();
+</script>
+</body></html>`;
+
+app.post('/api/share/:propertyId', requireApiAuth, (req, res) => {
+  const prop = properties.find(p => p.id === req.params.propertyId);
+  if (!prop) return res.status(404).json({ error: 'Not found' });
+  const token = getShareToken(prop.id);
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim() || 'http';
+  const url = `${proto}://${req.get('host')}/share/${token}`;
+  res.json({ token, url });
+});
+
+app.get('/share/:token', (req, res) => {
+  const prop = propByShareToken(req.params.token);
+  if (!/^[a-f0-9]{32,64}$/.test(req.params.token) || !prop || prop.visibility === 'private') {
+    return res.status(404).send('Invalid share link');
+  }
+  res.setHeader('Cache-Control', 'no-cache');
+  res.send(SHARE_PAGE);
+});
+
+app.get('/api/public/share/:token', (req, res) => {
+  const prop = propByShareToken(req.params.token);
+  if (!prop || prop.visibility === 'private' || !prop.photosDir || !fs.existsSync(prop.photosDir)) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  const files = collectPhotosRecursive(prop.photosDir)
+    .map(f => path.relative(prop.photosDir, f))
+    .sort((a, b) => a.localeCompare(b, 'en'));
+  let photoDate = prop.photoDate || prop.listedAt || prop.dateAdded || null;
+  const at = photoDate ? String(photoDate).slice(0, 10) : null;
+  // Public page keeps contact phone but never ships internal notes.
+  res.json({
+    id: prop.id,
+    title: prop.propertyName || prop.owner || prop.type || prop.id,
+    details: {
+      propertyName: prop.propertyName || '',
+      type: prop.type || '', area: prop.area || '',
+      status: prop.status || '', location: prop.location || '',
+      owner: prop.owner || '', seller: prop.seller || '',
+      phone: prop.phone || '', notes: '',
+      priceOriginal: prop.priceOriginal || '', priceNum: prop.priceNum || '',
+      priceType: prop.priceType || '',
+      saleDate: prop.saleDate ? String(prop.saleDate).slice(0, 10) : ''
+    },
+    count: files.length, at, files
+  });
+});
+
+app.get('/api/public/share/:token/photo/*', async (req, res) => {
+  const prop = propByShareToken(req.params.token);
+  if (!prop || prop.visibility === 'private') return res.status(404).send('Not found');
+  const filePath = resolvePhotoFile(prop, req.params[0]);
+  if (!filePath) return res.status(404).send('Not found');
+  try {
+    const cached = await ensureCached(filePath, 'web');
+    return streamFile(res, cached, 'image/jpeg');
+  } catch (e) {
+    return streamFile(res, filePath, mimeFor(filePath));
+  }
+});
+
+app.get('/api/public/share/:token/original/*', (req, res) => {
+  const prop = propByShareToken(req.params.token);
+  if (!prop || prop.visibility === 'private') return res.status(404).send('Not found');
+  const filePath = resolvePhotoFile(prop, req.params[0]);
+  if (!filePath) return res.status(404).send('Not found');
+  const safe = path.basename(filePath);
+  const enc = encodeURIComponent(safe).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
+  res.setHeader('Content-Disposition', `attachment; filename="${safe}"; filename*=UTF-8''${enc}`);
   res.setHeader('Content-Type', mimeFor(filePath));
   fs.createReadStream(filePath).pipe(res);
 });
@@ -817,7 +1557,7 @@ function upsertSyncedProperty(record) {
     'propertyName', 'type', 'status', 'price', 'priceOriginal', 'priceNum',
     'priceType', 'area', 'location', 'latitude', 'longitude', 'googleMapsUrl',
     'googleEarthUrl', 'owner', 'phone', 'description', 'notes', 'visibility',
-    'photos', 'sourceUpdatedAt',
+    'photos', 'sourceUpdatedAt', 'listedAt',
   ];
   const changed = {};
 
@@ -848,6 +1588,7 @@ function upsertSyncedProperty(record) {
       branchName: record.branchName || branchId,
       visibility: record.visibility || 'private',
       photos: Array.isArray(record.photos) ? record.photos : [],
+      listedAt: record.listedAt || record.dateAdded || now.toISOString().slice(0, 10),
       updatedAt: now,
       lastSyncedAt: now,
       sourceUpdatedAt: record.sourceUpdatedAt || now,
@@ -988,4 +1729,14 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`  Properties: ${properties.length}`);
   console.log(`  Photo root: ${PHOTO_ROOT}`);
   console.log('');
+  setTimeout(() => {
+    try { prewarmCache(); } catch (e) { console.error('[CACHE] pre-warm error:', e.message); }
+  }, 2500);
+  try { purgeExpiredTrash(); } catch (e) { console.error('[TRASH] boot purge error:', e.message); }
+});
+
+// Re-generate missing cache entries for every property cover (thumbs + web).
+app.post('/api/cache/prewarm', requireApiAuth, (req, res) => {
+  prewarmCache();
+  res.json({ started: true, properties: properties.length });
 });

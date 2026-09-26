@@ -59,6 +59,14 @@ Unassign the folder; removes the pin.
 
 All image routes are path-traversal protected.
 
+## Smart Search
+
+**Status: being rebuilt.** The previous deterministic search engine has been
+removed. The new engine is database-driven (reads `data/properties.json` — the
+source of truth; Excel is never consulted) and will expose structured search +
+rebuild endpoints here once it lands. Until then the Gallery runs its local
+deterministic engine for structured queries.
+
 ## Branches & sync
 
 | Method | Route | Auth | Description |

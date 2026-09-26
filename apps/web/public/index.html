@@ -1,10 +1,16 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <title>TerraFlow Gallery</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap">
+  <link rel="stylesheet" href="style.css?v=30">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -29,21 +35,46 @@
         </div>
       </div>
       <div class="header-actions">
-        <button class="btn btn-primary" onclick="openAddProperty()">＋ إضافة عقار</button>
+        <span class="version-tag" title="رقم النسخة المعروضة حالياً">v37</span>
+        <button class="btn" id="selectBtn" onclick="toggleSelectMode()" title="تحديد عدة عقارات وإرسال روابطها">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="m8.5 12 2.4 2.4 4.6-4.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="selectBtnLabel">تحديد</span>
+        </button>
+        <button class="icon-btn" onclick="exportCsv()" title="تصدير القائمة الحالية (CSV)" aria-label="تصدير">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 19h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button class="icon-btn" onclick="openTrash()" title="سلة المحذوفات" aria-label="سلة المحذوفات">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M4 7h16M10 4h4M6 7l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12M10 11v5M14 11v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <a class="icon-btn" href="/logout" title="تسجيل الخروج" aria-label="تسجيل الخروج">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </a>
+        <button class="btn btn-primary" onclick="openAddProperty()">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+          إضافة عقار
+        </button>
       </div>
     </div>
     <div class="search-bar">
-      <span class="search-icon">🔍</span>
-      <input type="search" id="searchInput" placeholder="ابحث عن عقار... (الاسم، الموقع، النوع، المالك)" autocomplete="off">
+      <svg class="search-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8"/>
+        <path d="m20 20-3.2-3.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      </svg>
+      <input type="search" id="searchInput" placeholder="ابحث بذكاء: منزل 90م، أرض توزوز، سيوسيو..." autocomplete="off">
       <kbd class="search-kbd">Ctrl+K</kbd>
     </div>
   </header>
 
   <nav id="typeFilters"></nav>
 
-  <nav id="branchFilters" class="branch-filters" style="display:none"></nav>
-
-  <nav id="statusFilters" class="status-filters"></nav>
+  <nav id="quickFilters" class="quick-filters">
+    <span class="qf-label">السعر:</span>
+    <input type="number" id="priceMin" class="price-input" placeholder="الأدنى" min="0" step="100000" inputmode="numeric">
+    <span class="qf-sep">–</span>
+    <input type="number" id="priceMax" class="price-input" placeholder="الأقصى" min="0" step="100000" inputmode="numeric">
+  </nav>
 
   <main id="gallery">
     <div class="loading">جاري التحميل...</div>
@@ -76,11 +107,44 @@
     </div>
   </div>
 
+  <!-- Delete Property Modal -->
+  <div id="deleteModal" class="modal hidden">
+    <div class="modal-backdrop" onclick="closeDeleteModal()"></div>
+    <div class="modal-content">
+      <button class="modal-close" onclick="closeDeleteModal()" title="إغلاق">✕</button>
+      <div id="deleteModalBody"></div>
+    </div>
+  </div>
+
   <!-- Add property from anywhere -->
   <button class="fab" id="fabAdd" onclick="openAddProperty()" title="إضافة عقار من أي مكان" aria-label="إضافة عقار">
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
   </button>
 
-  <script src="app.js"></script>
+  <!-- Multi-select: send several properties as links -->
+  <div id="selBar" class="sel-bar hidden">
+    <span class="sel-count" id="selCount">0</span>
+    <button class="btn btn-primary" onclick="waSelected()">
+      <svg viewBox="0 0 448 512" aria-hidden="true"><path d="M380.9 97.1C339 55.1 283.2 32 223.9 32c-122.4 0-222 99.6-222 222 0 39.1 10.2 77.3 29.6 111L0 480l117.7-30.9c32.4 17.7 68.9 27 106.1 27h.1c122.3 0 224.1-99.6 224.1-222 0-59.3-25.2-115-67.1-157zm-157 341.6c-33.2 0-65.7-8.9-94-25.7l-6.7-4-69.8 18.3L72 359.2l-4.4-7c-18.5-29.4-28.2-63.3-28.2-98.2 0-101.7 82.8-184.5 184.6-184.5 49.3 0 95.6 19.2 130.4 54.1 34.8 34.9 56.2 81.2 56.1 130.5 0 101.8-84.9 184.6-186.6 184.6zm101.2-138.2c-5.5-2.8-32.8-16.2-37.9-18-5.1-1.9-8.8-2.8-12.5 2.8-3.7 5.6-14.3 18-17.6 21.8-3.2 3.7-6.5 4.2-12 1.4-32.6-16.3-54-29.1-75.5-66-5.7-9.8 5.7-9.1 16.3-30.3 1.8-3.7.9-6.9-.5-9.7-1.4-2.8-12.5-30.1-17.1-41.2-4.5-10.8-9.1-9.3-12.5-9.5-3.2-.2-6.9-.2-10.6-.2-3.7 0-9.7 1.4-14.8 6.9-5.1 5.6-19.4 19-19.4 46.3 0 27.3 19.9 53.7 22.6 57.4 2.8 3.7 39.1 59.7 94.8 83.8 35.2 15.2 49 16.5 66.6 13.9 10.7-1.6 32.8-13.4 37.4-26.4 4.6-13 4.6-24.1 3.2-26.4-1.3-2.5-5-3.9-10.5-6.6z"/></svg>
+      واتساب
+    </button>
+    <button class="btn" onclick="copySelectedLinks()">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V5a2 2 0 0 1 2-2h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      نسخ الروابط
+    </button>
+    <button class="btn btn-danger" onclick="toggleSelectMode()">إلغاء</button>
+  </div>
+
+  <script>window.GALLERY_PUBLIC_URL = '__GALLERY_PUBLIC_URL__';</script>
+  <script src="dictionary.js?v=30"></script>
+  <script src="app.js?v=40"></script>
+  <script>
+    // Photo cache service worker — makes covers + gallery photos load instantly on repeat visits.
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js').catch(() => {});
+      });
+    }
+  </script>
 </body>
 </html>
