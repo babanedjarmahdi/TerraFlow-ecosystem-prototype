@@ -291,6 +291,7 @@ function saveProperties() {
     }
   }
   fs.writeFileSync(PROPERTIES_FILE, JSON.stringify(properties, null, 2), 'utf8');
+  broadcastDbChange();
 }
 
 // ── Public share links ───────────────────────────────
@@ -402,19 +403,61 @@ loadShareTokens();
 
 // Auto-reload whenever import.js (the --watch pipeline) rewrites properties.json
 // — e.g. a photo folder or an Excel row was added. Keeps the website live without
-// a manual restart. Poll is cheapest and safe across Windows/Office file churn.
+// a manual restart. Poll is cheapest and safe across Windows/Office file churn;
+// fs.watch triggers an immediate recheck (only the poll actually loads, so a
+// half-written file is never read).
 let propsMtime = 0;
 try { propsMtime = fs.statSync(PROPERTIES_FILE).mtimeMs; } catch (_) {}
-setInterval(() => {
+function reloadIfChanged() {
   let m;
   try { m = fs.statSync(PROPERTIES_FILE).mtimeMs; } catch (_) { return; }
   if (m && m !== propsMtime) {
     const prev = properties.length;
     propsMtime = m;
-    loadProperties();
+    try { loadProperties(); } catch (e) {
+      console.error('[DB] reload failed (will retry):', e.message);
+      return;
+    }
     console.log(`[DB] properties.json changed — reloaded ${properties.length} properties (was ${prev})`);
+    broadcastDbChange();
   }
-}, 1500);
+}
+setInterval(reloadIfChanged, 1500);
+try { fs.watch(PROPERTIES_FILE, () => reloadIfChanged()); } catch (_) {}
+
+// ── Live DB-change push (Server-Sent Events) ────────
+// Every browser tab subscribes to /api/events and re-fetches /api/properties the
+// moment the database changes — whether that change comes from this server's own
+// API (saveProperties), from the import monitor rewriting properties.json, or
+// from a sync peer. The 30s client poll stays as a connectivity failsafe; the
+// push makes rebuilds/imports appear instantly.
+const sseClients = new Set();
+let notifyTimer = null;
+function broadcastDbChange() {
+  if (notifyTimer) return;
+  notifyTimer = setTimeout(() => {
+    notifyTimer = null;
+    const frame = `event: db\ndata: ${JSON.stringify({ updatedAt: new Date().toISOString(), count: properties.length })}\n\n`;
+    for (const res of sseClients) {
+      try { res.write(frame); } catch (_) { sseClients.delete(res); }
+    }
+  }, 800); // coalesce: an API save + its own mtime recheck = one notification
+}
+app.get('/api/events', requireApiAuth, (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  res.write('retry: 3000\n\n');
+  sseClients.add(res);
+  const heartbeat = setInterval(() => {
+    try { res.write(': ping\n\n'); } catch (_) { sseClients.delete(res); clearInterval(heartbeat); }
+  }, 25000);
+  req.on('close', () => { sseClients.delete(res); clearInterval(heartbeat); });
+  if (req.socket) req.socket.setTimeout(0);
+  console.log(`[SSE] client connected (${sseClients.size} total)`);
+});
 
 // Ensure every property carries a branchId. Existing (local) properties become
 // the default "central" branch until a real branch syncs in.

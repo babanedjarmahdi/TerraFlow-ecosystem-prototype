@@ -339,7 +339,14 @@ function renderModal() {
   const price = formatPrice(p);
   if (price) html += infoItem('السعر', price, 'price');
   html += renderQuickStatus(p);
-  if (p.location) html += infoItem('الموقع', p.location);
+  if (p.location) {
+    html += infoItem('الموقع', p.location);
+  } else if (p.placeName) {
+    html += infoItem('الموقع', `${p.placeName} (تقريبي)`);
+  }
+  if (p.coords) {
+    html += `<div class="info-item"><div class="info-label">الإحداثيات</div><div class="info-value">${esc(p.coords)}</div></div>`;
+  }
   if (p.owner) html += infoItem('المالك', p.owner);
   if (p.seller) html += infoItem('البائع', p.seller);
   if (p.phone) html += infoItem('الهاتف', p.phone, 'phone');
@@ -1034,12 +1041,7 @@ async function refreshDataAndRender() {
     const res = await fetch('/api/properties');
     if (res.status === 401) return;
     if (!res.ok) return;
-    properties = await res.json();
-    properties.forEach(p => {
-      if (p.branchId && !branchNames[p.branchId]) branchNames[p.branchId] = p.branchName || p.branchId || '';
-    });
-    buildFilters();
-    doFilter();
+    applyServerData(await res.json());
   } catch (_) {}
 }
 
@@ -1445,28 +1447,74 @@ function exportCsv() {
   toast(`📄 تم تصدير ${filtered.length} عقار`);
 }
 
-// ── Live Sync (light polling) ─────────────────────
+// ── Live Sync (light polling + instant DB-change push) ──
+// The server pushes an SSE "db" event the moment properties.json changes (import
+// monitor, another tab, a sync peer). On push we re-fetch and re-render right
+// away; the 30s poll stays as a failsafe. Re-renders are skipped when the data
+// signature is unchanged, so nothing flickers while the DB is idle.
+
+let lastSig = '';
+
+function dataSignature(data) {
+  const part = (p) => [
+    p.id, p.updatedAt || '', p.status || '', p.visibility || '',
+    p.photosDir ? 1 : 0, p.priceNum, p.area, p.cover || '', p.unmatched ? 1 : 0,
+  ].join('|');
+  return data.map(part).join('\n');
+}
 
 function startSync() {
   setInterval(tick, SYNC_MS);
+  try {
+    const es = new EventSource('/api/events');
+    es.addEventListener('db', () => syncNow());
+    es.onerror = () => {}; // EventSource auto-reconnects
+  } catch (_) {}
+}
+
+function applyServerData(data) {
+  properties = data;
+  data.forEach(p => {
+    if (p.branchId && !branchNames[p.branchId]) branchNames[p.branchId] = p.branchName || p.branchId || '';
+  });
+  if (currentProperty) {
+    const fresh = data.find(p => p.id === currentProperty.id);
+    if (fresh) currentProperty = fresh;
+  }
+  const sig = dataSignature(data);
+  if (sig === lastSig) return false;
+  lastSig = sig;
+  buildFilters();
+  doFilter();
+  return true;
+}
+
+async function syncNow() {
+  try {
+    const res = await fetch('/api/properties');
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    if (!res.ok) return;
+    const data = await res.json();
+    const changed = applyServerData(data);
+    if (changed && currentProperty && !editMode) refreshOpenModal();
+  } catch (_) {}
 }
 
 async function tick() {
+  await syncNow();
+}
+
+async function refreshOpenModal() {
+  if (!currentProperty) return;
+  const id = currentProperty.id;
   try {
-    const res = await fetch('/api/properties');
+    const res = await fetch(`/api/photos/${encodeURIComponent(id)}`);
     if (res.status === 401) return;
-    if (!res.ok) return;
-    const data = await res.json();
-    properties = data;
-    data.forEach(p => {
-      if (p.branchId && !branchNames[p.branchId]) branchNames[p.branchId] = p.branchName || p.branchId || '';
-    });
-    if (currentProperty) {
-      const fresh = data.find(p => p.id === currentProperty.id);
-      if (fresh) currentProperty = fresh;
-    }
-    buildFilters();
-    doFilter();
+    const photos = await res.json();
+    if (JSON.stringify(photos) === JSON.stringify(currentPhotos)) return;
+    currentPhotos = photos;
+    if (currentPhotoIndex >= currentPhotos.length) currentPhotoIndex = 0;
+    renderModal();
   } catch (_) {}
 }
 

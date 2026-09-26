@@ -1391,6 +1391,13 @@ async function main() {
         // stale "imported today" stamps (and any drift) whenever a real date
         // is present — a one-month-old listing must never show as "new".
         if (ep.dateFromExcel && ep.dateAdded) prev.dateAdded = ep.dateAdded;
+        // The Excel is the authoritative coordinates source. Heal records that
+        // predate the coords column (or whose coords were never captured) so
+        // every property whose row is in the sheet carries its coordinates.
+        if (!prev.coords && ep.coords) {
+          prev.coords = ep.coords;
+          if (ep.googleMapsUrl) prev.googleMapsUrl = ep.googleMapsUrl;
+        }
         if (process.env.TF_INSPECT === '1' && kept <= 3) console.log(`[INSPECT] keep ${ep.id}: fromExcel=${ep.dateFromExcel} excelDate=${ep.dateAdded} prevDate=${prev.dateAdded}`);
         continue;
       }
