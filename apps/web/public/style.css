@@ -286,6 +286,30 @@ header {
 
 .qf-sep { color: var(--text3); }
 
+.qf-photo {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-right: auto;
+  margin-left: 14px;
+  padding: 6px 14px;
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  color: var(--text2);
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+.qf-photo input { accent-color: var(--accent); cursor: pointer; }
+.qf-photo:has(input:checked) {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-light);
+  color: var(--accent);
+}
+
 .price-input {
   width: 110px;
   padding: 6px 12px;

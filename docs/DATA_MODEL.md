@@ -48,7 +48,7 @@
 | `matching-review.json` | Review report for the manual tier. |
 | `sync-log.json` | Branch sync agent activity log. |
 | `backups/` | Timestamped `properties.json` backups before destructive writes. |
-| `photo-cache/` | Generated web + thumbnail images. |
+| `photo-cache/v2/` | Generated WebP variants (`sm` 400w / `md` 800w / `lg` 1600w) + `meta/` sidecars. Originals untouched. Legacy `thumbnails/`+`web/` JPEG caches from v1 may be removed after migration. |
 
 ## Matching algorithm (packages/ingest)
 

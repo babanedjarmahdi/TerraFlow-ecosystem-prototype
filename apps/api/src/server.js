@@ -3,7 +3,6 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const sharp = require('sharp');
 
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
@@ -13,9 +12,6 @@ const DATA_DIR = path.join(ROOT, 'data');
 const PROPERTIES_FILE = path.join(DATA_DIR, 'properties.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const AUTH_FILE = path.join(DATA_DIR, 'auth.json');
-const CACHE_DIR = path.join(DATA_DIR, 'photo-cache');
-const THUMB_DIR = path.join(CACHE_DIR, 'thumbnails');
-const WEB_DIR = path.join(CACHE_DIR, 'web');
 const BRANCHES_FILE = path.join(DATA_DIR, 'branches.json');
 const SYNC_LOG_FILE = path.join(DATA_DIR, 'sync-log.json');
 const MANUAL_MATCHES_FILE = path.join(DATA_DIR, 'manual-matches.json');
@@ -475,9 +471,20 @@ if (migratedBranchId) {
   console.log('[SYNC] Migrated existing properties to branchId =', DEFAULT_BRANCH.id);
 }
 
-// ── Optimized image cache (thumbnails / web) ────────
-// Originals are NEVER touched. Cache entries are generated once and reused;
-// a cache entry is regenerated only when the source file is newer.
+// ── Optimized image variants ────────────────────────
+// The actual encode pipeline (WebP variants, sizing, EXIF orientation, alpha,
+// idempotent cache) lives in images.js and is SHARED by the server (on-demand)
+// and scripts/photo-migrate.js (eager warm-up of all existing photos).
+const {
+  ensureVariant, hasVariant, SIZE_KEYS,
+} = require('./images');
+
+// HTTP size tokens → variant keys. Backward-compatible: thumb→sm, web→md.
+const SIZE_ALIASES = { thumb: 'sm', web: 'md', sm: 'sm', md: 'md', lg: 'lg' };
+function normalizeSize(raw) {
+  const k = String(raw || 'md').toLowerCase();
+  return SIZE_ALIASES[k] || 'md';
+}
 
 const IMAGE_RE = /\.(jpg|jpeg|png|webp|heic|heif)$/i;
 const PRIORITY_DIRS = new Set(['logo', 'logos', 'processed', 'traitement']);
@@ -559,83 +566,10 @@ function sourcePhotoList(prop) {
     .filter(f => IMAGE_RE.test(path.basename(f)))
     .sort((a, b) => a.localeCompare(b, 'en'));
 }
-const pendingCache = new Map();
 
-// Image processing is bounded to a few workers so a first page load (or a
-// property with dozens of photos) doesn't launch hundreds of sharp encodes at
-// once. Waiting jobs queue up and run as slots free.
-const IMG_SLOTS = 4;
-let imgActive = 0;
-const imgWaiters = [];
-function acquireImgSlot() {
-  if (imgActive < IMG_SLOTS) { imgActive++; return Promise.resolve(); }
-  return new Promise(res => imgWaiters.push(res));
-}
-function releaseImgSlot() {
-  const next = imgWaiters.shift();
-  if (next) next(); else imgActive--;
-}
-
-function cacheDestFor(sourcePath, size) {
-  const key = crypto.createHash('sha1').update(String(sourcePath).toLowerCase()).digest('hex');
-  const dir = size === 'thumb' ? THUMB_DIR : WEB_DIR;
-  return path.join(dir, key + '.jpg');
-}
-
-// Returns the cached file path (generating it if needed). Throws on failure.
-async function ensureCached(sourcePath, size) {
-  const dest = cacheDestFor(sourcePath, size);
-  if (fs.existsSync(dest)) {
-    try {
-      const srcM = fs.statSync(sourcePath).mtimeMs;
-      const dstM = fs.statSync(dest).mtimeMs;
-      if (isFinite(srcM) && isFinite(dstM) && srcM <= dstM) return dest;
-    } catch (_) {}
-  }
-  if (pendingCache.has(dest)) return pendingCache.get(dest);
-
-  const job = (async () => {
-    // fast-fail if a previous attempt marked this source unprocessable
-    const failFile = dest.replace(/\.jpg$/, '.fail');
-    if (fs.existsSync(failFile)) throw new Error('cache-failed:' + sourcePath);
-    await acquireImgSlot();
-    try {
-      const opts = size === 'thumb'
-        ? { width: 400 }
-        : { width: 1400, withoutEnlargement: true };
-      const quality = 82;
-      const buf = await sharp(sourcePath, { failOn: 'none', density: 72 })
-        // NOTE: no .rotate() → do NOT apply EXIF auto-rotation; keep photo orientation as-is
-        .resize(opts)
-        .jpeg({ quality, mozjpeg: true })
-        .toBuffer();
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      const tmp = dest + '.tmp';
-      fs.writeFileSync(tmp, buf);
-      try {
-        const st = fs.statSync(sourcePath);
-        fs.utimesSync(tmp, st.atime, st.mtime);
-      } catch (_) {}
-      fs.renameSync(tmp, dest);
-      return dest;
-    } catch (e) {
-      try {
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.writeFileSync(failFile, String(e && e.message || 'processing-failed'));
-      } catch (_) {}
-      throw e;
-    } finally {
-      releaseImgSlot();
-    }
-  })();
-  pendingCache.set(dest, job);
-  job.catch(() => {}).then(() => pendingCache.delete(dest));
-  return job;
-}
-
-// Background pre-warm: cache the cover (thumb + web) of every property that has
-// photos so the gallery and first modal open are already warm. Runs on boot and
-// can be re-triggered via POST /api/cache/prewarm after new photos arrive.
+// Background pre-warm: generate the responsive WebP variants (sm + md + lg) for
+// every property cover so the grid and first modal open are instant. Runs on boot
+// and can be re-triggered via POST /api/cache/prewarm after new photos arrive.
 function prewarmCache() {
   let done = 0, failed = 0, skipped = 0;
   for (const p of properties) {
@@ -644,12 +578,11 @@ function prewarmCache() {
     try { photos = collectPhotosRecursive(p.photosDir); } catch (_) { photos = []; }
     if (photos.length === 0) { skipped++; continue; }
     const fp = photos[0];
+    const alreadyWarm = SIZE_KEYS.every(k => hasVariant(fp, k));
+    if (alreadyWarm) { done++; continue; }
     (async () => {
       try {
-        await Promise.all([
-          ensureCached(fp, 'thumb'),
-          ensureCached(fp, 'web'),
-        ]);
+        await Promise.all(SIZE_KEYS.map(k => ensureVariant(fp, k)));
         done++;
       } catch (_) {
         failed++;
@@ -1226,17 +1159,18 @@ app.get('/api/photo/:propertyId/*', requireApiAuth, async (req, res) => {
   const filePath = resolvePhotoFile(prop, req.params[0]);
   if (!filePath) return res.status(404).send('Not found');
 
-  const size = req.query.size === 'thumb' ? 'thumb' : 'web';
+  const size = normalizeSize(req.query.size);
   try {
-    const cached = await ensureCached(filePath, size);
-    return streamFile(res, cached, 'image/jpeg', { immutable: !!req.query.v });
+    const cached = await ensureVariant(filePath, size);
+    return streamFile(res, cached, 'image/webp', { immutable: !!req.query.v });
   } catch (e) {
     // Could not optimize (e.g. corrupt HEIC) → fall back to the original bytes
     return streamFile(res, filePath, mimeFor(filePath), { immutable: !!req.query.v });
   }
 });
 
-// Cover thumbnail shortcut (first photo of the property) — for property cards
+// Cover thumbnail shortcut (first photo of the property) — for property cards.
+// Honors ?size= for responsive srcset (defaults to sm, the card thumbnail).
 app.get('/api/photo/:propertyId', requireApiAuth, async (req, res) => {
   const prop = properties.find(p => p.id === req.params.propertyId);
   if (!prop || !prop.photosDir) return res.status(404).send('No photos');
@@ -1253,9 +1187,10 @@ app.get('/api/photo/:propertyId', requireApiAuth, async (req, res) => {
   const resolved = path.resolve(filePath);
   if (!resolved.startsWith(path.resolve(PHOTO_ROOT))) return res.status(403).send('Forbidden');
 
+  const size = normalizeSize(req.query.size || 'sm');
   try {
-    const cached = await ensureCached(filePath, 'thumb');
-    return streamFile(res, cached, 'image/jpeg', { immutable: true });
+    const cached = await ensureVariant(filePath, size);
+    return streamFile(res, cached, 'image/webp', { immutable: true });
   } catch (e) {
     return streamFile(res, filePath, mimeFor(filePath), { immutable: true });
   }
@@ -1472,7 +1407,8 @@ const SHARE_PAGE = `<!doctype html>
         a.target='_blank';
         var img=document.createElement('img');
         img.loading='lazy';
-        img.src=T+'/photo/'+encodeURIComponent(f);
+        img.decoding='async';
+        img.src=T+'/photo/'+encodeURIComponent(f)+'?size=sm';
         img.alt='';
         a.appendChild(img);g.appendChild(a);
       });
@@ -1533,9 +1469,10 @@ app.get('/api/public/share/:token/photo/*', async (req, res) => {
   if (!prop || prop.visibility === 'private') return res.status(404).send('Not found');
   const filePath = resolvePhotoFile(prop, req.params[0]);
   if (!filePath) return res.status(404).send('Not found');
+  const size = normalizeSize(req.query.size || 'md');
   try {
-    const cached = await ensureCached(filePath, 'web');
-    return streamFile(res, cached, 'image/jpeg');
+    const cached = await ensureVariant(filePath, size);
+    return streamFile(res, cached, 'image/webp');
   } catch (e) {
     return streamFile(res, filePath, mimeFor(filePath));
   }

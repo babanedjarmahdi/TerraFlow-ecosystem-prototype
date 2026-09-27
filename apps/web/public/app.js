@@ -5,6 +5,13 @@ let branches = [];
 let branchNames = {};
 let filtered = [];
 let activeType = 'all';
+let activeStatus = 'all';
+let photoOnly = false;
+
+// Type filter shows ONLY the property types actually used in the Excel sheet
+// (order = sheet usage frequency). "الكل" still shows everything else.
+const EXCEL_TYPE_FILTERS = ['أرض', 'منزل', 'مزرعة', 'كركاس', 'محل', 'كراج', 'شقة', 'محل تجاري', 'فيلا'];
+const STATUS_FILTERS = ['متوفر', 'محجوز', 'مباع', 'للإيجار', 'مؤرشف'];
 let searchQuery = '';
 let priceMin = null;
 let priceMax = null;
@@ -46,7 +53,9 @@ async function init() {
     filtered = [...properties];
     await loadBranches();
     buildFilters();
+    buildStatusFilters();
     setupPriceFilters();
+    setupPhotoOnly();
     setupSearch();
     setupKeyboard();
     renderGallery();
@@ -80,13 +89,43 @@ function buildFilters() {
   });
   const nav = document.getElementById('typeFilters');
   if (!nav) return;
-  const sorted = Object.entries(types).sort((a, b) => b[1] - a[1]);
+  const sorted = Object.entries(types)
+    .filter(([type]) => EXCEL_TYPE_FILTERS.includes(type))
+    .sort((a, b) => b[1] - a[1]);
 
   let html = `<button class="filter-btn${activeType === 'all' ? ' active' : ''}" data-type="all" onclick="setType('all')">الكل <span class="filter-count">${properties.length}</span></button>`;
   sorted.forEach(([type, count]) => {
     html += `<button class="filter-btn${activeType === type ? ' active' : ''}" data-type="${escAttr(type)}" onclick="setType(${qattr(type)})">${esc(type)} <span class="filter-count">${count}</span></button>`;
   });
   nav.innerHTML = html;
+}
+
+function buildStatusFilters() {
+  const nav = document.getElementById('statusFilters');
+  if (!nav) return;
+  let html = `<button class="filter-btn${activeStatus === 'all' ? ' active' : ''}" data-status="all" onclick="setStatus('all')">الكل <span class="filter-count">${properties.length}</span></button>`;
+  STATUS_FILTERS.forEach(status => {
+    const count = properties.filter(p => p.status === status).length;
+    html += `<button class="filter-btn${activeStatus === status ? ' active' : ''}" data-status="${escAttr(status)}" onclick="setStatus(${qattr(status)})">${esc(status)} <span class="filter-count">${count}</span></button>`;
+  });
+  nav.innerHTML = html;
+}
+
+function setStatus(status) {
+  activeStatus = status;
+  document.querySelectorAll('#statusFilters .filter-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.status === status);
+  });
+  doFilter();
+}
+
+function setupPhotoOnly() {
+  const el = document.getElementById('photoOnly');
+  if (!el) return;
+  el.addEventListener('change', () => {
+    photoOnly = el.checked;
+    doFilter();
+  });
 }
 
 function setType(type) {
@@ -158,6 +197,8 @@ function doFilter() {
   const pmax = priceMax;
   filtered = properties.filter(p => {
     if (activeType !== 'all' && (p.type || 'أخرى') !== activeType) return false;
+    if (activeStatus !== 'all' && p.status !== activeStatus) return false;
+    if (photoOnly && !p.photosDir) return false;
     if (pmin != null || pmax != null) {
       const price = numericPrice(p);
       if (price != null) {
@@ -191,7 +232,10 @@ function renderGallery() {
 function propertyCard(p) {
   const hasPhotos = !!p.photosDir;
   const media = hasPhotos
-    ? `<img loading="lazy" src="${photoUrl(p)}" alt="${esc(p.type || '')}" onerror="this.parentElement.innerHTML='<div class=no-photo>لا توجد صور</div>'">`
+    ? `<img loading="lazy" decoding="async" src="${photoUrl(p)}"
+         srcset="${photoUrl(p, null, 'sm')} 400w, ${photoUrl(p, null, 'md')} 800w"
+         sizes="(min-width: 1280px) 390px, (min-width: 768px) 320px, 92vw"
+         alt="${esc(p.type || '')}" onerror="this.parentElement.innerHTML='<div class=no-photo>لا توجد صور</div>'">`
     : '<div class="no-photo">لا توجد صور</div>';
   const price = formatPrice(p);
   const selCls = selected.has(p.id) ? ' sel' : '';
@@ -228,9 +272,9 @@ function propertyCard(p) {
           <svg viewBox="0 0 448 512" aria-hidden="true"><path d="M380.9 97.1C339 55.1 283.2 32 223.9 32c-122.4 0-222 99.6-222 222 0 39.1 10.2 77.3 29.6 111L0 480l117.7-30.9c32.4 17.7 68.9 27 106.1 27h.1c122.3 0 224.1-99.6 224.1-222 0-59.3-25.2-115-67.1-157zm-157 341.6c-33.2 0-65.7-8.9-94-25.7l-6.7-4-69.8 18.3L72 359.2l-4.4-7c-18.5-29.4-28.2-63.3-28.2-98.2 0-101.7 82.8-184.5 184.6-184.5 49.3 0 95.6 19.2 130.4 54.1 34.8 34.9 56.2 81.2 56.1 130.5 0 101.8-84.9 184.6-186.6 184.6zm101.2-138.2c-5.5-2.8-32.8-16.2-37.9-18-5.1-1.9-8.8-2.8-12.5 2.8-3.7 5.6-14.3 18-17.6 21.8-3.2 3.7-6.5 4.2-12 1.4-32.6-16.3-54-29.1-75.5-66-5.7-9.8 5.7-9.1 16.3-30.3 1.8-3.7.9-6.9-.5-9.7-1.4-2.8-12.5-30.1-17.1-41.2-4.5-10.8-9.1-9.3-12.5-9.5-3.2-.2-6.9-.2-10.6-.2-3.7 0-9.7 1.4-14.8 6.9-5.1 5.6-19.4 19-19.4 46.3 0 27.3 19.9 53.7 22.6 57.4 2.8 3.7 39.1 59.7 94.8 83.8 35.2 15.2 49 16.5 66.6 13.9 10.7-1.6 32.8-13.4 37.4-26.4 4.6-13 4.6-24.1 3.2-26.4-1.3-2.5-5-3.9-10.5-6.6z"/></svg>
           واتساب
         </button>
-        <button class="btn-share btn-link-card" onclick="shareProperty(event, ${qattr(p.id)})">
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-          رابط
+        <button class="btn-share btn-link-card" onclick="sharePhotos(event, ${qattr(p.id)})">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13" r="4" stroke="currentColor" stroke-width="1.8"/></svg>
+          الصور
         </button>
       </div>
     </div>`;
@@ -256,6 +300,8 @@ function ageBadge(p) {
 }
 
 // ── Photo URLs (same-origin or public base) ────────
+// size: 'sm' (400w) | 'md' (800w) | 'lg' (1600w); legacy 'thumb'/'web' map to
+// sm/md so old cached HTML keeps working.
 
 function photoUrl(p, file, size) {
   const q = [];
@@ -432,11 +478,11 @@ function infoItem(label, value, extra) {
 function renderPhotoGallery() {
   const p = currentProperty;
   const photo = currentPhotos[currentPhotoIndex];
-  const src = photoUrl(p, photo);
+  const src = photoUrl(p, photo, 'lg');
   const orig = originalUrl(p, photo);
 
   let html = '<div class="modal-gallery">';
-  html += `<img src="${src}" alt="صورة ${currentPhotoIndex + 1}" id="mainPhoto" onclick="toggleFullscreen()">`;
+  html += `<img src="${src}" srcset="${photoUrl(p, photo, 'sm')} 400w, ${photoUrl(p, photo, 'md')} 800w, ${photoUrl(p, photo, 'lg')} 1600w" sizes="(min-width: 768px) 820px, 100vw" alt="صورة ${currentPhotoIndex + 1}" id="mainPhoto" onclick="toggleFullscreen()">`;
   html += `
     <div class="gallery-actions">
       <a class="btn" id="dlOriginal" href="${orig}" download target="_blank" rel="noopener">⬇ الأصل</a>
@@ -486,9 +532,12 @@ function updateMainPhoto() {
   const p = currentProperty;
   if (!p) return;
   const photo = currentPhotos[currentPhotoIndex];
-  const src = photoUrl(p, photo);
+  const src = photoUrl(p, photo, 'lg');
   const img = document.getElementById('mainPhoto');
-  if (img) img.src = src;
+  if (img) {
+    img.src = src;
+    img.srcset = `${photoUrl(p, photo, 'sm')} 400w, ${photoUrl(p, photo, 'md')} 800w, ${src} 1600w`;
+  }
 
   const dlOrig = document.getElementById('dlOriginal');
   const dlWeb = document.getElementById('dlWeb');
@@ -518,7 +567,7 @@ function preloadAdjacent() {
     const link = document.createElement('link');
     link.rel = 'preload';
     link.as = 'image';
-    link.href = photoUrl(p, currentPhotos[i]);
+    link.href = photoUrl(p, currentPhotos[i], 'lg');
     document.head.appendChild(link);
   });
 }
@@ -691,6 +740,7 @@ async function saveEdit() {
     editMode = false;
     renderModal();
     buildFilters();
+    buildStatusFilters();
     doFilter();
     toast('✅ تم حفظ التعديلات');
   } catch (e) {
@@ -740,6 +790,7 @@ async function quickStatus(st) {
     if (idx !== -1) properties[idx] = saved;
     currentProperty = saved;
     buildFilters();
+    buildStatusFilters();
     doFilter();
     toast(`✅ تم تحديث الحالة إلى ${st}`);
   } catch (e) {
@@ -985,6 +1036,7 @@ async function deleteProperty(id, mode) {
     closeDeleteModal();
     closeModal();
     buildFilters();
+    buildStatusFilters();
     doFilter();
     toast(mode === 'db' ? '🗑 حُذف نهائيًا (يمكن استعادته من السلة)' : '🗑 حُذف من القائمة');
   } catch (e) {
@@ -1189,6 +1241,7 @@ async function submitAddProperty() {
 
     closeAddProperty();
     buildFilters();
+    buildStatusFilters();
     doFilter();
     openProperty(created.id);
     toast(`✅ تمت إضافة العقار ${created.id}${addPropertyFiles && addPropertyFiles.length ? ' مع صوره' : ''}`);
@@ -1261,6 +1314,73 @@ async function shareUrlOf(id) {
   } catch (_) { return ''; }
 }
 
+async function photosOf(p) {
+  try {
+    const r = await fetch(`/api/photos/${encodeURIComponent(p.id)}`);
+    if (!r.ok) return null;
+    const d = await r.json();
+    return Array.isArray(d) ? d : null;
+  } catch (_) { return null; }
+}
+
+async function sharePhotos(event, id) {
+  if (event) event.stopPropagation();
+  closeShareMenu();
+  const p = properties.find(x => x.id === id);
+  if (!p) return;
+
+  const url = await shareUrlOf(id);
+  const waFallback = (why) => {
+    toast(why);
+    const text = describe(p, url);
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  };
+
+  const photos = await photosOf(p);
+  if (!photos || !photos.length) {
+    waFallback('📂 لا توجد صور لهذا العقار — أرسل الملخص والرابط');
+    return;
+  }
+
+  // Fetch every photo as a file (same-origin, no CORS issues).
+  const MAX_COUNT = 12, MAX_TOTAL = 60 * 1024 * 1024;
+  const files = [];
+  let total = 0;
+  for (const f of photos) {
+    if (files.length >= MAX_COUNT) break;
+    try {
+      const rel = String(f).split('/').map(encodeURIComponent).join('/');
+      const resp = await fetch(`/api/photo/${encodeURIComponent(p.id)}/${rel}?size=lg`);
+      if (!resp.ok) continue;
+      const blob = await resp.blob();
+      if (!blob.size || total + blob.size > MAX_TOTAL) continue;
+      const name = `${p.id}_${String(f).split('/').pop() || 'photo'}`;
+      files.push(new File([blob], name, { type: blob.type || 'image/jpeg' }));
+      total += blob.size;
+    } catch (_) { /* skip unreadable photo */ }
+  }
+
+  if (!files.length) {
+    waFallback('📄 تعذّر تحميل الصور — أرسل الملخص والرابط');
+    return;
+  }
+
+  if (navigator.canShare && navigator.canShare({ files })) {
+    try {
+      await navigator.share({
+        title: `عقار ${p.id}`,
+        text: describe(p, url),
+        files
+      });
+      toast(`✅ تمت مشاركة ${files.length} صورة${files.length < photos.length ? ' (الأحدث)' : ''}`);
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+  }
+  waFallback('📲 هذا المتصفح لا يرسل الصور مباشرة — أرسل الملخص والرابط');
+}
+
 async function waProperty(event, id) {
   if (event) event.stopPropagation();
   const p = properties.find(x => x.id === id);
@@ -1292,19 +1412,22 @@ async function shareProperty(event, id) {
   menu.innerHTML = `
     <div class="share-menu-title">🔗 مشاركة العقار</div>
     <div class="share-menu-subtitle">${esc(p.id)} — ${esc(p.propertyName || p.owner || p.type || '')}</div>
-    <button class="share-menu-item share-menu-primary" id="smShare">
-      <span class="share-menu-ico">📤</span><span><b>مشاركة عبر النظام</b><small>الأفضل على الهاتف</small></span>
+    <button class="share-menu-item share-menu-primary" id="smSharePhotos" style="margin-bottom:4px">
+      <span class="share-menu-ico">📸</span><span><b>مشاركة جميع الصور</b><small>يرسل كل الصور للواتساب أو أي تطبيق</small></span>
     </button>
     <button class="share-menu-item share-menu-primary" id="smWa" style="margin-top:4px">
       <span class="share-menu-ico">💬</span><span><b>إرسال عبر واتساب</b><small>مع نص ملخص العقار</small></span>
+    </button>
+    <button class="share-menu-item" id="smShare">
+      <span class="share-menu-ico">📤</span><span><b>مشاركة رابط الصور</b><small>يفتح صورًا كاملة بدون كلمة مرور</small></span>
     </button>
     <button class="share-menu-item" id="smCopy">
       <span class="share-menu-ico">📋</span><span><b>نسخ الرابط</b></span>
     </button>
     <input class="link-url" id="smUrl" readonly>
-    <div class="share-menu-hint">الرابط يفتح صورًا كاملة بدون كلمة مرور (يتطلب: عام + صور)</div>`;
+    <div class="share-menu-hint">الصور تُرسل كملفات مباشرة على الهاتف (يتطلب: عام + صور)</div>`;
   menu.style.left = Math.max(8, Math.min(x, window.innerWidth - 290)) + 'px';
-  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - 300)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - 340)) + 'px';
   document.body.appendChild(menu);
   _shareMenu = menu;
 
@@ -1313,6 +1436,7 @@ async function shareProperty(event, id) {
   if (urlEl) urlEl.value = url;
   const text = describe(p, url);
 
+  menu.querySelector('#smSharePhotos').addEventListener('click', () => sharePhotos(null, p.id));
   menu.querySelector('#smShare').addEventListener('click', async () => {
     if (navigator.share) {
       try {
@@ -1485,6 +1609,7 @@ function applyServerData(data) {
   if (sig === lastSig) return false;
   lastSig = sig;
   buildFilters();
+  buildStatusFilters();
   doFilter();
   return true;
 }

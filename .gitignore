@@ -8,6 +8,8 @@ npm-debug.log*
 
 # Transient command-output logs (local debug / npm install notes)
 scripts/*.txt
+scripts/logs/
+*.log
 
 # Downloadable binaries (ngrok.exe is fetched on demand; not part of the repo)
 tools/
