@@ -1,93 +1,96 @@
-# TerraFlow Gallery — API Reference
+# HTTP API
 
-All `/api/*` routes require a session cookie from `POST /api/login` (passcode).
-Images are served by route and are also auth-gated.
+Base: `http://localhost:3001` (or the public URL). Auth methods:
 
-Base URL: `http://localhost:3001`
+* **Employee/cookie auth** — `POST /api/login` sets `tf_session` cookie
+  (HttpOnly, SameSite=Lax, 30 days). Most endpoints require it → `401 {error:"auth required"}`.
+* **Sync-agent auth** — `Authorization: Bearer <syncKey>` from `data/auth.json`
+  (or `?key=`), used by `/api/sync/*`.
 
-## Auth
+Property statuses: `متوفر`, `محجوز`, `مباع`, `للإيجار`, `مؤرشف`, `متاح`.
+Photo sizes: `sm` (≈400px) · `md` (≈800px, default) · `lg` (≈1600px); aliases
+`thumb→sm`, `web→md`. Photo variants are JPEG.
 
-| Method | Route | Body | Returns |
-|---|---|---|---|
-| POST | `/api/login` | `{ "passcode": "…" }` | `200` + `Set-Cookie: tf_session=…` / `401` |
-| GET | `/login` | — | HTML login page (or redirect `/` if authed) |
-| GET | `/logout` | — | Clears the session |
+## Pages
+
+| Method | Path           | Auth | Notes                                             |
+|--------|----------------|------|---------------------------------------------------|
+| GET    | `/`            | ✔    | index.html with injected public URL; 302→/login   |
+| GET    | `/login`       | –    | login page (302→/ if already authed)              |
+| GET    | `/logout`      | –    | clears session cookie                              |
+| POST   | `/api/login`   | –    | `{passcode}` → `{ok:true}`; 401 wrong; 429 rate-limited (5 fails/15min/IP) |
 
 ## Properties
 
-### `GET /api/properties`
-Catalog. Returns an array of property records (see `docs/DATA_MODEL.md`).
+| Method | Path                                          | Body / notes                                  |
+|--------|-----------------------------------------------|-----------------------------------------------|
+| GET    | `/api/properties`                             | array incl. `photoStamp` (cache-busting stamp)|
+| GET    | `/api/properties/:id`                         | single property, 404 if missing               |
+| POST   | `/api/properties`                             | create manual listing → `N{n}` id, persisted as override |
+| PATCH  | `/api/properties/:id`                         | editable fields; status must be whitelisted; recorded for re-import |
+| DELETE | `/api/properties/:id`                         | `mode=front` (soft/voided) or `mode=db` (→ trash, 30d restore) |
 
-### `GET /api/properties/:id`
-A single property by its human-facing id.
+Editable on PATCH: `visibility, notes, description, googleEarthUrl, type, status,
+location, area, priceOriginal, priceNum, priceType, owner, seller, phone,
+googleMapsUrl, coords, dateAdded, saleDate, propertyName`.
 
-### `POST /api/properties`
-Create a property (persists in `overrides.json` so it survives re-imports).
-- Body: `type*` (required), `owner*` (required), plus any editable field. Optionally
-  `photosDir` (an absolute path inside the photo root) to assign a folder at creation.
-- Returns `201` + the created record; auto id `N1, N2, …`.
-- `photosDir` validation: must resolve to an existing directory under the photo root
-  (path-traversal blocked); assigning releases the folder from any prior claimant and
-  records it in `manual-matches.json`.
+## Photos & folders
 
-### `PATCH /api/properties/:id`
-Edit a property. Each field change is recorded in `overrides.json` (`edits`) so manual
-edits survive the next import. Supports editing `photosDir` directly too.
+| Method | Path                                            | Notes |
+|--------|-------------------------------------------------|-------|
+| GET    | `/api/photo/:propertyId`                        | cover thumbnail; `?size=` (default `sm`), immutable |
+| GET    | `/api/photo/:propertyId/*`                      | optimized JPEG; `?size=`, `?v=`→immutable; falls back to original bytes |
+| GET    | `/api/original/:propertyId/*`                   | original bytes, `attachment` download |
+| GET    | `/api/photos/:propertyId`                       | photo list; `?all=1` → relative (incl. subfolders) |
+| GET    | `/api/photos/:propertyId/subfolders`            | subfolder metadata (`logo`/`processed` priority, newest-first) |
+| GET    | `/api/folders`                                  | available photo folders + `claimedBy` |
+| POST   | `/api/properties/:id/photos`                    | `{photosDir}` durable pin (single-claim) |
+| DELETE | `/api/properties/:id/photos`                    | release the pin |
+| POST   | `/api/properties/:id/unmatch`                   | permanent unmatch (block auto-matcher) |
+| POST   | `/api/properties/:id/cover`                     | `{file}` set cover; invalidates photo stamp |
+| DELETE | `/api/properties/:id/photo/*`                   | move photo to `data/photo-trash/` (recoverable) |
+| POST   | `/api/properties/:id/photos/upload`             | `multipart/form-data` upload (≤250 MB/request) |
 
-## Photo folders
+## Trash
 
-### `GET /api/folders`
-Lists photo folders: array of `{ name, path, photoCount, claimedBy }`.
+| Method | Path                        | Notes                                        |
+|--------|-----------------------------|----------------------------------------------|
+| GET    | `/api/trash`                 | removable items, newest first, `daysLeft`    |
+| POST   | `/api/trash/:id/restore`     | restore within 30 days; 410 if expired       |
 
-### `POST /api/properties/:id/photos`
-Assign a photo folder. Body: `{ "photosDir": "<absolute path>" }`.
-- Validates the folder is inside `PHOTO_ROOT` (path-traversal safe).
-- Single-claim: releases any other property currently claiming that folder.
-- Writes a durable pin to `manual-matches.json`; returns the updated property.
+## Sharing (WhatsApp)
 
-### `DELETE /api/properties/:id/photos`
-Unassign the folder; removes the pin.
+| Method | Path                                     | Auth | Notes |
+|--------|------------------------------------------|------|-------|
+| POST   | `/api/share/:propertyId`                 | ✔    | `{token,url}` |
+| GET    | `/share/:token`                          | –    | standalone Arabic gallery page |
+| GET    | `/api/public/share/:token`               | –    | `{id,title,details,files}` (private → 404) |
+| GET    | `/api/public/share/:token/photo/*`       | –    | JPEG, `?size=` (default `md`) |
+| GET    | `/api/public/share/:token/original/*`    | –    | original bytes (attachment) |
 
-## Images
+Share tokens are 32–64 hex chars; invalid/private tokens → 404.
 
-| Route | Returns |
-|---|---|
-| `GET /api/photos/:propertyId` | File list for a property's assigned folder |
-| `GET /api/photo/:propertyId/:filename` | Web/thumbnail version (sharp-resized) |
-| `GET /api/photo/:propertyId` | First image of the property (thumbnail) |
-| `GET /api/original/:propertyId/:filename` | Original full-resolution download |
+## Branch sync (`Authorization: Bearer <syncKey>`)
 
-All image routes are path-traversal protected.
+| Method | Path                     | Notes |
+|--------|--------------------------|-------|
+| POST   | `/api/sync/properties`   | idempotent upsert of one record |
+| PATCH  | `/api/sync/properties/:id` | same upsert semantics            |
+| POST   | `/api/sync/batch`        | `{branchId, branchName, properties:[...]}`; `action: delete|archive` supported |
+| GET    | `/api/branches`          | (cookie auth) branch list + property counts |
+| GET    | `/api/sync/log`          | (cookie auth) last 200 sync events |
 
-## Smart Search
+Upsert key: `branchId` + `sourceId` (falls back to `id`). Unknown branches
+auto-register.
 
-**Status: being rebuilt.** The previous deterministic search engine has been
-removed. The new engine is database-driven (reads `data/properties.json` — the
-source of truth; Excel is never consulted) and will expose structured search +
-rebuild endpoints here once it lands. Until then the Gallery runs its local
-deterministic engine for structured queries.
+## Admin / live updates
 
-## Branches & sync
-
-| Method | Route | Auth | Description |
-|---|---|---|---|
-| GET | `/api/branches` | session | Branch list |
-| GET | `/api/sync/log` | session | Recent sync activity |
-| POST | `/api/sync/properties` | syncKey | Upsert a branch property (idempotent) |
-| PATCH | `/api/sync/properties/:id` | syncKey | Update a synced property |
-| POST | `/api/sync/batch` | syncKey | Batch sync from a branch agent |
-
-`requireSyncAuth` authenticates the branch sync agent using the shared `syncKey`
-(in `data/auth.json`, not the employee passcode).
+| Method | Path                 | Notes |
+|--------|----------------------|-------|
+| GET    | `/api/events`        | Server-Sent Events: `event: db` frames on every DB change |
+| POST   | `/api/cache/prewarm` | regenerate missing JPEG covers |
 
 ## Errors
-- `400` — invalid input (missing required fields, bad `photosDir`, path outside root).
-- `401` — missing/expired session (frontend redirects to `/login`).
 
-## Status codes summary
-| Code | Meaning |
-|---|---|
-| 200 / 201 | OK / created |
-| 302 | Redirect (`/` gate → `/login`) |
-| 400 | Bad request / validation |
-| 401 | Unauthenticated |
+All API failures: HTTP status + JSON `{ "error": "..." }`. 404 for unknown
+`/api/*`, 500 suppressed to logs (central handler in `errors.js`).

@@ -1,71 +1,78 @@
-# TerraFlow Gallery — Architecture
+# Architecture
 
-Mirrors the conventions of the TerraFlow Engine monorepo: **thin adapter (API) +
-static presentation (Web) + reusable packages (ingest, ai) + `data/` as the single
-source of truth + `docs/` for the record**.
+## Overview
 
-## Layout
-
-```
-apps/api/src/server.js      Express REST API + session auth + photo serving
-apps/api/src/server.js ──►  serves the static app from apps/web/public
-apps/web/public/            index.html, login.html, app.js, style.css (RTL Arabic)
-packages/ingest/src/        import (Excel -> JSON) + name-first folder matcher (CLI)
-packages/ai/src/            hybrid LLM second-opinion wrapper (opencode inference)
-scripts/                    start.cmd · start-tunnel.cmd · show-url.cmd · change-passcode.cmd
-data/                       RUNTIME STATE — the single source of truth (git-ignored)
-docs/                       this document set
-```
-
-## Data flow
+TerraFlow Gallery is a single-process, JSON-file-backed Node.js Express app. It
+serves a static frontend (no build step) plus a JSON API, and it watches
+`data/properties.json` so the daily Excel import is reflected live without a
+restart.
 
 ```
-Excel (per branch; branch-sources.json)
-   │  read-only
+Excel (.xlsx)
+   │  packages/ingest (--watch)
+   ▼                  │ rewrites files
+data/properties.json ◄┘
+   │ fs.watch + 1.5s poll   (app.js reload monitor)
    ▼
-packages/ingest --match--> data/properties.json          (source of truth)
-   │  (rule-based, name-first; folders exclusive)            ▲
-   ▼  optional second opinion                                │
-packages/ai  ──(cached, capped, never assigns)──> review    │ overrides.json
-                                                             │  (manual add/edit)
-apps/api  ──serve──>  browser gallery                         │
-   ▲                        │ manual folder assign / add/edit │
-   └────────────────────────┴── manual-matches.json / overrides.json
+routes/gallery.js  ─── ───>  store/properties.js (stable in-memory array)
+        │                         │ setDbListener
+        │                         ▼
+        └─ frontend (apps/web) ◄─ routes/admin.js /api/events (SSE broadcast)
 ```
 
-- **Single source of truth** = `data/properties.json`. The API reads it; the importer
-  writes it; the browser never writes it directly.
-- **Multi-branch barrier**: a branch's properties may only claim photo folders under
-  that branch's own photo root. Adding a branch = one entry in `data/branch-sources.json`.
-- **Durability across re-imports**: manual additions live in `overrides.json` (`added`),
-  manual edits in `overrides.json` (`edits`), and photo pins in `manual-matches.json`.
-  `packages/ingest` re-applies all three after every Excel import.
+## Process model
 
-## Principles (inherited from TerraFlow Engine)
+* One `node apps/api/src/server.js` process owns the HTTP listener (:3001) and
+  all in-memory state. On boot it runs `prewarmCache()` (generates JPEG variants
+  for covers) and `purgeExpiredTrash()` (30-day retention).
+* The import pipeline (`packages/ingest --watch`) is a separate process that only
+  writes `data/*.json`. The API picks changes up via the reload monitor and
+  pushes SSE notifications to every connected browser tab.
+* A scheduled task at logon runs the watchdogs under `scripts/autostart/`:
+  `server.ps1` (restart :3001 if it dies), `import-watch.ps1`, `tunnel.ps1`.
 
-1. **Rule-based matching is the only auto-assigner.** The LLM never assigns photos.
-2. **Exclusive folders.** A folder is claimed by exactly one property; assigning
-   releases the previous claimant.
-3. **Manual > machine.** Auto only above a high-confidence threshold; everything else
-   is surfaced for review.
-4. **Never overwrite the source.** Excel is read-only to this product.
-5. **Path traversal is blocked.** Photo folders are resolved and validated against the
-   configured photo root.
-6. **Reduce cognitive load.** Features ship only if they save the user time.
+## Module responsibilities
 
-## Design system
+| Module                | Owns                                                        |
+|-----------------------|-------------------------------------------------------------|
+| `config.js`           | all file paths & tunables; `TF_DATA_DIR`, `TF_PHOTO_ROOT`, `PORT`, `GALLERY_PUBLIC_URL` env overrides |
+| `store/properties.js` | the live property array (stable reference), load/save, 5-min capped backups |
+| `store/branches.js`   | branch registry + default branch seed                        |
+| `store/trash.js`      | soft-delete ledger + purge logic (autoPurged counts items)   |
+| `store/overrides.js`  | durable manual-edit ledger (edits/removes/added)             |
+| `store/syncLog.js`    | ring-buffer sync log (cap 500)                               |
+| `store/shareTokens.js`| one-time share tokens per property                           |
+| `store/manualMatches.js` | durable photo-folder ↔ property pins                      |
+| `media.js`            | size aliases, traversal-safe file resolution, ETag/304 + immutable caching, photo stamp |
+| `images.js`           | sharp-based `sm/md/lg` JPEG variants (shared with scripts)   |
+| `photoTree.js`        | recursive folder walking, priority folders, relative lists  |
+| `auth.js`             | passcode sessions (cookie), sync-key bearer auth, rate limiting |
+| `routes/*`            | HTTP surface; each `register(app)`                           |
+| `app.js`              | middleware, security headers, request logging, 404 + central `errorHandler` |
 
-The UI uses the same dark, minimal, premium design language as the Engine
-(`apps/web/public/style.css`): a near-black surface with a cyan→blue accent gradient
-(`#22d3ee → #3b82f6`), radial ambient glows, glassy elevated surfaces, RTL Arabic
-layout, and a TerraFlow "flow" mark.
+## Key invariants
 
-| Token | Value | Usage |
-|---|---|---|
-| `--bg` | `#0a0b0f` | App background |
-| `--surface` | `rgba(255,255,255,0.028)` | Glassy cards |
-| `--text` | `#f2f4f8` | Primary text |
-| `--accent` | `#22d3ee` | Cyan accent |
-| `--accent-2` | `#3b82f6` | Blue accent |
-| `--accent-grad` | linear-gradient(135deg, #22d3ee, #3b82f6) | Buttons / highlights |
-| `--success/--warning/--error` | `#34d399 / #fbbf24 / #f87171` | Status |
+* **Stable array reference** — `store/properties.js` mutates a single array in
+  place (splice). Every module captures `getProperties()` once; a reload swaps
+  content, never the reference.
+* **Error shape** — API errors are `{ error: <message> }`; `errors.js`
+  `errorHandler` keeps `>=500` responses logged with stack. Express-4 async
+  handlers are wrapped with `asyncRoute` (routes that `await` use it directly).
+* **Photo resolution** — `resolvePhotoFile()` blocks traversal outside the photo
+  root; variants fall back to original bytes on decode failure (corrupt HEIC).
+* **HTTP caching** — versioned photo URLs (`?v=<photoStamp>`) are served
+  `immutable`; non-versioned responses revalidate via ETag/304.
+* **Thumb aliases** — `thumb→sm`, `web→md`; default `md`.
+* **Share privacy** — `visibility=private` returns 404 on public share routes.
+* **Status whitelist** — `متوفر | محجوز | مباع | للإيجار | مؤرشف | متاح`; invalid
+  status on PATCH falls back to `متوفر`.
+
+## Boot order (app.js)
+
+1. middleware (security headers, request logging, json, static)
+2. `/` gate → indexed HTML with injected `GALLERY_PUBLIC_URL`
+3. auth routes, then gallery / photo / share / sync / admin modules
+4. terminal `notFound` + `errorHandler`
+5. boot loads (`loadProperties`, `initAuth`, `loadBranches`, `loadSyncLog`,
+   `loadShareTokens`)
+6. reload monitor (poll + fs.watch) and branchId migration

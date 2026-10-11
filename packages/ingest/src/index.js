@@ -362,6 +362,10 @@ function folderOnlyProperties(properties, folders, protectedPaths) {
   const created = [];
   let counter = 1;
   for (const f of folders) {
+    // Folders from the sold root are NEVER mirrored into the gallery. A folder
+    // there that has no DB/Excel property is a sold listing — the gallery must
+    // not show it at all (only DB-matched properties stay, marked "مباع").
+    if (f.sold) continue;
     if (usedPaths.has(path.normalize(f.path)) || !(f.photoCount > 0)) continue;
     let id = prevFolderToId.get(path.normalize(f.path));
     if (!id && f.code && !usedIds.has(f.code)) id = f.code;
@@ -1374,6 +1378,7 @@ async function main() {
   } catch (_) {}
 
   const properties = [];
+  const liveSheetIds = new Set(); // ids present in TODAY's Excel sheet = the only LIVE listings
   const folders = [];
   const excelNew = [];     // Excel rows whose id is NOT in the DB → brand-new properties
   const branchResults = []; // per branch match result, combined below
@@ -1381,6 +1386,10 @@ async function main() {
     ACTIVE_BRANCH = src;
     console.log(`\n── Branch: ${src.name} (${src.id}) ──`);
     const branchProps = importFromExcel(src);
+    for (const ep of branchProps) {
+      liveSheetIds.add(String(ep.id));
+      if (ep.sourceId) liveSheetIds.add(String(ep.sourceId));
+    }
     const fresh = [];
     let kept = 0;
     for (const ep of branchProps) {
@@ -1706,6 +1715,10 @@ async function main() {
   //      folder lives there as SOLD ("مباع") by default — those folders are moved
   //      sales by definition. Applies to Excel matches, folder-only entries and
   //      recovered links alike; manual overrides (7.25) applied above still win.
+  //      Rule 2: a folder there with NO property in the DB never becomes a
+  //      gallery entry — folder-only records pointing into the sold root are
+  //      dropped from the DB entirely (and no new ones are created, see
+  //      folderOnlyProperties). Only DB-matched properties stay, marked SOLD.
   const SOLD_ROOT_NORM = path.normalize(SOLD_PHOTOS_ROOT);
   let soldMarked = 0;
   for (const p of finalProps) {
@@ -1717,6 +1730,48 @@ async function main() {
     }
   }
   if (soldMarked) console.log(`[IMPORT] Marked ${soldMarked} folder-linked propert(y/ies) as SOLD (${SOLD_PHOTOS_ROOT})`);
+
+  // 7.62 Hide sold-only folders from the gallery: any folder-only record whose
+  //      photos folder lives under the sold root and has NO real DB listing is
+  //      removed. Idempotent — folderOnlyProperties no longer creates them.
+  let soldOnlyRemoved = 0;
+  for (let i = finalProps.length - 1; i >= 0; i--) {
+    const p = finalProps[i];
+    if (!p.photosDir || p.source !== 'folder') continue;
+    if (path.normalize(p.photosDir).startsWith(SOLD_ROOT_NORM + path.sep)) {
+      finalProps.splice(i, 1);
+      soldOnlyRemoved++;
+    }
+  }
+  if (soldOnlyRemoved) {
+    console.log(`[IMPORT] Removed ${soldOnlyRemoved} sold folder-only propert(y/ies) from the gallery (photo folder in ${SOLD_PHOTOS_ROOT}, no DB listing)`);
+    if (fs.existsSync(OUTPUT_FILE)) {
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      const backupPath = path.join(BACKUP_DIR, `properties-pre-soldfilter-${ts}.json`);
+      try {
+        fs.copyFileSync(OUTPUT_FILE, backupPath);
+        console.log(`[IMPORT] Pre-filter backup: ${backupPath}`);
+      } catch (e) {
+        console.error('[IMPORT] Could not write pre-filter backup:', e.message);
+      }
+    }
+  }
+
+  // 7.63 Folder-only records (photo folder in the MAIN photo root, with NO
+  //      backing DB/Excel row) are marked SOLD: the DB is the source of truth
+  //      for live listings, so a photo folder that is not registered there
+  //      represents a property already gone from the market (sold). Manual
+  //      statuses (محجوز/للإيجار/مؤرشف, overrides) are respected — only
+  //      excusable default/available states get flipped to مباع.
+  let folderOnlySoldMarked = 0;
+  for (const p of finalProps) {
+    if (p.source !== 'folder') continue;
+    if (!p.status || p.status === 'متوفر' || p.status === 'غير متوفر') {
+      p.status = 'مباع';
+      folderOnlySoldMarked++;
+    }
+  }
+  if (folderOnlySoldMarked) console.log(`[IMPORT] Marked ${folderOnlySoldMarked} folder-only propert(y/ies) (photo in main root, not in DB) as SOLD`);
 
   // 7.75 Reconcile duplicates: ONE property per photo folder.
   //      A photo folder belongs to exactly ONE property/owner. When several
@@ -1758,6 +1813,34 @@ async function main() {
     }
   }
   if (listedAtMigrated) console.log(`[IMPORT] Migrated listedAt on ${listedAtMigrated} legacy propert(y/ies)`);
+
+  // 7.77 Hide stale rows: the Excel sheet is the source of truth for LIVE
+  //      listings. A record whose id is NOT present in today's sheet is a
+  //      historical/retired listing (row deleted when sold / archived) — it is
+  //      archived (مؤرشف): kept in the DB but hidden from the main gallery view
+  //      (the front-end excludes archived cards from الكل by default; the
+  //      archived filter still reveals them). Folder-only records are exempt —
+  //      they represent real photo folders governed by their own rules above.
+  //      Records referenced by manual overrides (edits / added) are exempt too
+  //      — the user is actively managing them.
+  const managedIds = new Set();
+  if (fs.existsSync(OVERRIDES_FILE)) {
+    try {
+      const ov = JSON.parse(fs.readFileSync(OVERRIDES_FILE, 'utf8'));
+      for (const id of Object.keys(ov.edits || {})) if (id) managedIds.add(String(id));
+      for (const ap of (ov.added || [])) if (ap && ap.id) managedIds.add(String(ap.id));
+    } catch (_) {}
+  }
+  let staleArchived = 0;
+  for (const p of finalProps) {
+    if (p.source === 'folder') continue;
+    if (managedIds.has(String(p.id))) continue;
+    if (liveSheetIds.has(String(p.id)) || (p.sourceId && liveSheetIds.has(String(p.sourceId)))) continue;
+    if (p.status === 'مؤرشف') continue;
+    p.status = 'مؤرشف';
+    staleArchived++;
+  }
+  if (staleArchived) console.log(`[IMPORT] Archived ${staleArchived} stale propert(y/ies) (id not in today's sheet)`);
 
   // 7.76 Final tallies straight from the DB that actually gets written.
   const dbPaths = new Set(finalProps.filter(p => p.photosDir).map(p => path.normalize(p.photosDir)));

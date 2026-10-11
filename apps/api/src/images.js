@@ -1,4 +1,4 @@
-// TerraFlow — optimized image variant pipeline (WebP).
+// TerraFlow — optimized image variant pipeline (JPEG).
 //
 // Shared by apps/api/src/server.js (on-demand serving) and
 // scripts/photo-migrate.js (eager warm-up of ALL existing photos).
@@ -12,8 +12,9 @@
 //   - Size-bound by `withoutEnlargement` (never upscale). Variants that would
 //     collapse to an already-produced width are SKIPPED (no duplicate bytes).
 //   - EXIF orientation is applied so portrait phone photos display upright.
-//   - Alpha is preserved (transparent PNG → transparent WebP).
-//   - WebP quality: > smaller ≠ better; these values keep good visual quality.
+//   - Alpha is flattened onto white (transparent PNG → light JPEG) since JPEG
+//     has no alpha channel.
+//   - JPEG quality: > smaller ≠ better; these values keep good visual quality.
 //   - Corrupt/unsupported sources → written to a *.fail marker (fast-fail) and
 //     callers fall back to streaming the original bytes.
 
@@ -55,7 +56,7 @@ function sha1Key(sourcePath) {
 function variantFile(sourcePath, sizeKey) {
   const v = VARIANTS[sizeKey];
   if (!v) throw new Error('unknown variant: ' + sizeKey);
-  return path.join(V2_DIR, v.dir, sha1Key(sourcePath) + '.webp');
+  return path.join(V2_DIR, v.dir, sha1Key(sourcePath) + '.jpg');
 }
 function metaFile(sourcePath, sizeKey) {
   return path.join(V2_DIR, 'meta', VARIANTS[sizeKey].dir, sha1Key(sourcePath) + '.json');
@@ -80,7 +81,7 @@ async function ensureVariant(sourcePath, sizeKey) {
   if (pending.has(dest)) return pending.get(dest);
 
   const job = (async () => {
-    const failFile = dest.replace(/\.webp$/, '.fail');
+    const failFile = dest.replace(/\.jpg$/, '.fail');
     if (fs.existsSync(failFile)) {
       // A fail marker only counts if the source hasn't moved past it — if the
       // source is newer, the file may have been replaced/fixed: retry.
@@ -110,7 +111,8 @@ async function ensureVariant(sourcePath, sizeKey) {
       let piped = sharp(sourcePath, { failOn: 'none', density: 72 })
         .rotate()                                     // correct EXIF orientation
         .resize({ width: targetW, withoutEnlargement: true }) // preserve aspect ratio
-        .webp({ quality: v.quality, alphaQuality: Math.max(v.quality, 90), effort: 4 })
+        .flatten({ background: { r: 255, g: 255, b: 255 } }) // transparent PNG → white (no alpha in JPEG)
+        .jpeg({ quality: v.quality, mozjpeg: true })
         .toBuffer();
 
       const buf = await piped;
@@ -166,7 +168,7 @@ async function ensureAllVariants(sourcePath) {
 // True if a variant for this source already exists and is up to date.
 function hasVariant(sourcePath, sizeKey) {
   const dest = variantFile(sourcePath, sizeKey);
-  return fs.existsSync(dest) && !fs.existsSync(dest.replace(/\.webp$/, '.fail')) && sourceNewerVariant(sourcePath, dest);
+  return fs.existsSync(dest) && !fs.existsSync(dest.replace(/\.jpg$/, '.fail')) && sourceNewerVariant(sourcePath, dest);
 }
 function hasAllVariants(sourcePath) {
   return SIZE_KEYS.every(k => hasVariant(sourcePath, k));
@@ -178,7 +180,7 @@ function variantStats() {
     const dir = path.join(V2_DIR, VARIANTS[k].dir);
     if (!fs.existsSync(dir)) continue;
     for (const f of fs.readdirSync(dir)) {
-      if (!f.endsWith('.webp')) continue;
+      if (!f.endsWith('.jpg')) continue;
       try { out.bytes[k] += fs.statSync(path.join(dir, f)).size; } catch (_) {}
       out[k]++;
     }

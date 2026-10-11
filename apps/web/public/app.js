@@ -12,6 +12,9 @@ let photoOnly = false;
 // (order = sheet usage frequency). "الكل" still shows everything else.
 const EXCEL_TYPE_FILTERS = ['أرض', 'منزل', 'مزرعة', 'كركاس', 'محل', 'كراج', 'شقة', 'محل تجاري', 'فيلا'];
 const STATUS_FILTERS = ['متوفر', 'محجوز', 'مباع', 'للإيجار', 'مؤرشف'];
+// Archived (مؤرشف) records are hidden from the main "الكل" gallery by default —
+// the count and list show only non-archived ones; the archived filter reveals them.
+function visibleProps() { return properties.filter(p => p.status !== 'مؤرشف'); }
 let searchQuery = '';
 let priceMin = null;
 let priceMax = null;
@@ -93,7 +96,7 @@ function buildFilters() {
     .filter(([type]) => EXCEL_TYPE_FILTERS.includes(type))
     .sort((a, b) => b[1] - a[1]);
 
-  let html = `<button class="filter-btn${activeType === 'all' ? ' active' : ''}" data-type="all" onclick="setType('all')">الكل <span class="filter-count">${properties.length}</span></button>`;
+  let html = `<button class="filter-btn${activeType === 'all' ? ' active' : ''}" data-type="all" onclick="setType('all')">الكل <span class="filter-count">${visibleProps().length}</span></button>`;
   sorted.forEach(([type, count]) => {
     html += `<button class="filter-btn${activeType === type ? ' active' : ''}" data-type="${escAttr(type)}" onclick="setType(${qattr(type)})">${esc(type)} <span class="filter-count">${count}</span></button>`;
   });
@@ -103,7 +106,7 @@ function buildFilters() {
 function buildStatusFilters() {
   const nav = document.getElementById('statusFilters');
   if (!nav) return;
-  let html = `<button class="filter-btn${activeStatus === 'all' ? ' active' : ''}" data-status="all" onclick="setStatus('all')">الكل <span class="filter-count">${properties.length}</span></button>`;
+  let html = `<button class="filter-btn${activeStatus === 'all' ? ' active' : ''}" data-status="all" onclick="setStatus('all')">الكل <span class="filter-count">${visibleProps().length}</span></button>`;
   STATUS_FILTERS.forEach(status => {
     const count = properties.filter(p => p.status === status).length;
     html += `<button class="filter-btn${activeStatus === status ? ' active' : ''}" data-status="${escAttr(status)}" onclick="setStatus(${qattr(status)})">${esc(status)} <span class="filter-count">${count}</span></button>`;
@@ -191,12 +194,27 @@ function setupSearch() {
   });
 }
 
+// Sort gallery newest-first by date added (falls back to folder scan date).
+function sortByDate(a, b) {
+  const ka = dateSortKey(a), kb = dateSortKey(b);
+  if (ka == null && kb == null) return 0;
+  if (ka == null) return 1;
+  if (kb == null) return -1;
+  return kb - ka;
+}
+function dateSortKey(p) {
+  const raw = (p.dateAdded || p.folderDate || (p.source === 'folder' ? p.listedAt : '') || '').trim();
+  const t = Date.parse(raw);
+  return isNaN(t) ? null : t;
+}
+
 function doFilter() {
   const q = searchQuery.toLowerCase();
   const pmin = priceMin;
   const pmax = priceMax;
   filtered = properties.filter(p => {
     if (activeType !== 'all' && (p.type || 'أخرى') !== activeType) return false;
+    if (p.status === 'مؤرشف' && activeStatus !== 'مؤرشف') return false;
     if (activeStatus !== 'all' && p.status !== activeStatus) return false;
     if (photoOnly && !p.photosDir) return false;
     if (pmin != null || pmax != null) {
@@ -217,7 +235,7 @@ function doFilter() {
 
 function renderGallery() {
   const gallery = document.getElementById('gallery');
-  document.getElementById('stats').textContent = `${filtered.length} من ${properties.length} عقار`;
+  document.getElementById('stats').textContent = `${filtered.length} من ${visibleProps().length} عقار`;
 
   if (filtered.length === 0) {
     gallery.innerHTML = '<div class="no-results"><span class="emoji">🔍</span>لا توجد نتائج مطابقة</div>';
@@ -225,7 +243,7 @@ function renderGallery() {
     return;
   }
 
-  gallery.innerHTML = filtered.map(propertyCard).join('');
+  gallery.innerHTML = filtered.slice().sort(sortByDate).map(propertyCard).join('');
   updateSelBar();
 }
 
@@ -268,13 +286,9 @@ function propertyCard(p) {
         ${p.description ? `<div class="card-desc">${esc(p.description)}</div>` : ''}
       </div>
       <div class="card-foot">
-        <button class="btn-share btn-wa-card" onclick="waProperty(event, ${qattr(p.id)})">
-          <svg viewBox="0 0 448 512" aria-hidden="true"><path d="M380.9 97.1C339 55.1 283.2 32 223.9 32c-122.4 0-222 99.6-222 222 0 39.1 10.2 77.3 29.6 111L0 480l117.7-30.9c32.4 17.7 68.9 27 106.1 27h.1c122.3 0 224.1-99.6 224.1-222 0-59.3-25.2-115-67.1-157zm-157 341.6c-33.2 0-65.7-8.9-94-25.7l-6.7-4-69.8 18.3L72 359.2l-4.4-7c-18.5-29.4-28.2-63.3-28.2-98.2 0-101.7 82.8-184.5 184.6-184.5 49.3 0 95.6 19.2 130.4 54.1 34.8 34.9 56.2 81.2 56.1 130.5 0 101.8-84.9 184.6-186.6 184.6zm101.2-138.2c-5.5-2.8-32.8-16.2-37.9-18-5.1-1.9-8.8-2.8-12.5 2.8-3.7 5.6-14.3 18-17.6 21.8-3.2 3.7-6.5 4.2-12 1.4-32.6-16.3-54-29.1-75.5-66-5.7-9.8 5.7-9.1 16.3-30.3 1.8-3.7.9-6.9-.5-9.7-1.4-2.8-12.5-30.1-17.1-41.2-4.5-10.8-9.1-9.3-12.5-9.5-3.2-.2-6.9-.2-10.6-.2-3.7 0-9.7 1.4-14.8 6.9-5.1 5.6-19.4 19-19.4 46.3 0 27.3 19.9 53.7 22.6 57.4 2.8 3.7 39.1 59.7 94.8 83.8 35.2 15.2 49 16.5 66.6 13.9 10.7-1.6 32.8-13.4 37.4-26.4 4.6-13 4.6-24.1 3.2-26.4-1.3-2.5-5-3.9-10.5-6.6z"/></svg>
-          واتساب
-        </button>
         <button class="btn-share btn-link-card" onclick="sharePhotos(event, ${qattr(p.id)})">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13" r="4" stroke="currentColor" stroke-width="1.8"/></svg>
-          الصور
+          مشاركة الصور
         </button>
       </div>
     </div>`;
@@ -439,7 +453,7 @@ function renderModal() {
   html += '</div>';
 
   html += '<div class="modal-actions">';
-  html += `<button class="btn btn-whatsapp" onclick="shareWhatsApp(${qattr(p.id)})">💬 مشاركة واتساب</button>`;
+  html += `<button class="btn btn-whatsapp" onclick="sharePhotos(null, ${qattr(p.id)})">📸 مشاركة الصور</button>`;
   html += `<button class="btn" onclick="shareProperty(null, ${qattr(p.id)})">🔗 رابط مشاركة</button>`;
   html += '</div>';
 
@@ -478,15 +492,21 @@ function infoItem(label, value, extra) {
 function renderPhotoGallery() {
   const p = currentProperty;
   const photo = currentPhotos[currentPhotoIndex];
-  const src = photoUrl(p, photo, 'lg');
+  const sm = photoUrl(p, photo, 'sm');
+  const md = photoUrl(p, photo, 'md');
+  const lg = photoUrl(p, photo, 'lg');
   const orig = originalUrl(p, photo);
 
   let html = '<div class="modal-gallery">';
-  html += `<img src="${src}" srcset="${photoUrl(p, photo, 'sm')} 400w, ${photoUrl(p, photo, 'md')} 800w, ${photoUrl(p, photo, 'lg')} 1600w" sizes="(min-width: 768px) 820px, 100vw" alt="صورة ${currentPhotoIndex + 1}" id="mainPhoto" onclick="toggleFullscreen()">`;
+  // Blur-up: show the tiny sm thumb instantly as a placeholder while the
+  // display-size (md) image loads on top — slides feel instant.
+  html += `<div class="gallery-stage" style="background-image:url(&quot;${sm}&quot;)">`;
+  html += `<img id="mainPhoto" class="main-photo loading" decoding="async" srcset="${sm} 400w, ${md} 800w, ${lg} 1600w" sizes="(min-width: 768px) 820px, 100vw" src="${lg}" alt="صورة ${currentPhotoIndex + 1}" onclick="toggleFullscreen()" onload="this.classList.remove('loading')">`;
+  html += `</div>`;
   html += `
     <div class="gallery-actions">
       <a class="btn" id="dlOriginal" href="${orig}" download target="_blank" rel="noopener">⬇ الأصل</a>
-      <a class="btn" id="dlWeb" href="${src}" download target="_blank" rel="noopener">⬇ ويب</a>
+      <a class="btn" id="dlWeb" href="${md}" download target="_blank" rel="noopener">⬇ ويب</a>
     </div>`;
   if (currentPhotos.length > 1) {
     html += `<button class="gallery-nav gallery-prev" onclick="prevPhoto(event)">›</button>`;
@@ -532,17 +552,23 @@ function updateMainPhoto() {
   const p = currentProperty;
   if (!p) return;
   const photo = currentPhotos[currentPhotoIndex];
-  const src = photoUrl(p, photo, 'lg');
+  const sm = photoUrl(p, photo, 'sm');
+  const md = photoUrl(p, photo, 'md');
+  const lg = photoUrl(p, photo, 'lg');
   const img = document.getElementById('mainPhoto');
   if (img) {
-    img.src = src;
-    img.srcset = `${photoUrl(p, photo, 'sm')} 400w, ${photoUrl(p, photo, 'md')} 800w, ${src} 1600w`;
+    img.classList.add('loading');
+    const stage = img.closest('.gallery-stage');
+    if (stage) stage.style.backgroundImage = `url("${sm}")`;
+    img.onload = () => img.classList.remove('loading');
+    img.src = lg;
+    img.srcset = `${sm} 400w, ${md} 800w, ${lg} 1600w`;
   }
 
   const dlOrig = document.getElementById('dlOriginal');
   const dlWeb = document.getElementById('dlWeb');
   if (dlOrig) dlOrig.href = originalUrl(p, photo);
-  if (dlWeb) dlWeb.href = src;
+  if (dlWeb) dlWeb.href = md;
 
   const counter = document.querySelector('.gallery-counter');
   if (counter) counter.textContent = `${currentPhotoIndex + 1} / ${currentPhotos.length}`;
@@ -564,10 +590,12 @@ function preloadAdjacent() {
     .filter(i => i >= 0 && i < currentPhotos.length)
     .filter(i => i !== currentPhotoIndex);
   pre.forEach(i => {
+    // Preload the DISPLAY size (md) — preloading lg wastes bandwidth and does
+    // not make the next slide appear any sooner.
     const link = document.createElement('link');
     link.rel = 'preload';
     link.as = 'image';
-    link.href = photoUrl(p, currentPhotos[i], 'lg');
+    link.href = photoUrl(p, currentPhotos[i], 'md');
     document.head.appendChild(link);
   });
 }
@@ -1304,6 +1332,18 @@ function describe(p, url) {
   return lines.join('\n');
 }
 
+// Share text WITHOUT owner name or phone number
+function describeForShare(p) {
+  const lines = [];
+  lines.push(p.propertyName || p.type || p.id);
+  if (p.type) lines.push(`النوع: ${p.type}`);
+  if (p.area) lines.push(`المساحة: ${p.area} م²`);
+  const price = formatPrice(p);
+  if (price) lines.push(`السعر: ${price}`);
+  if (p.location) lines.push(`الموقع: ${p.location}`);
+  return lines.join('\n');
+}
+
 async function shareUrlOf(id) {
   try {
     const r = await fetch(`/api/share/${encodeURIComponent(id)}`, { method: 'POST' });
@@ -1329,73 +1369,96 @@ async function sharePhotos(event, id) {
   const p = properties.find(x => x.id === id);
   if (!p) return;
 
-  const url = await shareUrlOf(id);
-  const waFallback = (why) => {
-    toast(why);
-    const text = describe(p, url);
-    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
-  };
+  toast('⏳ تجهيز الصور…');
+  const got = await collectPhotoFiles(p);
+  if (!got) { toast('📂 لا توجد صور لهذا العقار'); return; }
+  if (!got.files.length) { toast('📄 تعذّر تحميل الصور — تحقق من الاتصال'); return; }
+  const files = got.files;
+  const text = describeForShare(p);
 
-  const photos = await photosOf(p);
-  if (!photos || !photos.length) {
-    waFallback('📂 لا توجد صور لهذا العقار — أرسل الملخص والرابط');
-    return;
-  }
-
-  // Fetch every photo as a file (same-origin, no CORS issues).
-  const MAX_COUNT = 12, MAX_TOTAL = 60 * 1024 * 1024;
-  const files = [];
-  let total = 0;
-  for (const f of photos) {
-    if (files.length >= MAX_COUNT) break;
-    try {
-      const rel = String(f).split('/').map(encodeURIComponent).join('/');
-      const resp = await fetch(`/api/photo/${encodeURIComponent(p.id)}/${rel}?size=lg`);
-      if (!resp.ok) continue;
-      const blob = await resp.blob();
-      if (!blob.size || total + blob.size > MAX_TOTAL) continue;
-      const name = `${p.id}_${String(f).split('/').pop() || 'photo'}`;
-      files.push(new File([blob], name, { type: blob.type || 'image/jpeg' }));
-      total += blob.size;
-    } catch (_) { /* skip unreadable photo */ }
-  }
-
-  if (!files.length) {
-    waFallback('📄 تعذّر تحميل الصور — أرسل الملخص والرابط');
-    return;
-  }
-
-  if (navigator.canShare && navigator.canShare({ files })) {
+  // Try OS share dialog with files first
+  if (filesShareable(files)) {
     try {
       await navigator.share({
         title: `عقار ${p.id}`,
-        text: describe(p, url),
+        text,
         files
       });
-      toast(`✅ تمت مشاركة ${files.length} صورة${files.length < photos.length ? ' (الأحدث)' : ''}`);
+      toast(`✅ تمت مشاركة ${files.length} صورة`);
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      console.warn('Share with files failed, trying share dialog without files:', e);
+    }
+  }
+
+  // If sharing with files is not supported or failed:
+  // Open the native Windows / OS share dialog with the text & title so the user picks WhatsApp/Telegram
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: `عقار ${p.id}`,
+        text
+      });
+      toast('✅ فُتحت نافذة المشاركة');
       return;
     } catch (e) {
       if (e && e.name === 'AbortError') return;
     }
   }
-  waFallback('📲 هذا المتصفح لا يرسل الصور مباشرة — أرسل الملخص والرابط');
+
+  // If navigator.share is completely unavailable (e.g. non-secure http):
+  copyText(text);
+  window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
+  toast('📋 نُسخ تفاصيل العقار وفُتح واتساب');
 }
 
-async function waProperty(event, id) {
-  if (event) event.stopPropagation();
-  const p = properties.find(x => x.id === id);
-  if (!p) return;
-  const url = await shareUrlOf(id);
-  const text = describe(p, url);
-  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+// True when the browser supports Web Share API with files.
+function filesShareable(files) {
+  if (!navigator.share) return false;
+  if (typeof navigator.canShare === 'function') {
+    try {
+      return navigator.canShare({ files });
+    } catch (_) {
+      return false;
+    }
+  }
+  return false;
 }
 
-async function shareWhatsApp(id) {
-  const p = properties.find(x => x.id === id);
-  if (!p) return;
-  const url = await shareUrlOf(id);
-  const text = describe(p, url);
-  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+// Download the property photos as File objects for the OS share sheet.
+// Uses the ORIGINAL files (never the compressed variants) so the recipient
+// receives the untouched photos. Returns:
+//   null                    → the property has no photos at all
+//   { files, failed, count } → files = attachable photos (may be empty if the
+//                              server fetch failed for every one)
+async function collectPhotoFiles(p, MAX_COUNT = 10, MAX_TOTAL = 60 * 1024 * 1024) {
+  const photos = await photosOf(p);
+  if (!photos || !photos.length) return null;
+  const files = [];
+  let total = 0, failed = 0;
+  const EXTS = {
+    'image/jpeg': 'jpg', 'image/jpg': 'jpg',
+    'image/png': 'png', 'image/webp': 'webp',
+    'image/heic': 'heic', 'image/heif': 'heif',
+  };
+  for (const f of photos) {
+    if (files.length >= MAX_COUNT) break;
+    try {
+      const rel = String(f).split('/').map(encodeURIComponent).join('/');
+      const resp = await fetch(`/api/original/${encodeURIComponent(p.id)}/${rel}`);
+      if (!resp.ok) { failed++; continue; }
+      const blob = await resp.blob();
+      if (!blob.size || total + blob.size > MAX_TOTAL) { failed++; continue; }
+      const mime = blob.type || 'image/jpeg';
+      const ext = EXTS[String(mime).toLowerCase()] || 'jpg';
+      const base = String(f).split('/').pop() || 'photo';
+      const stem = String(base).replace(/\.[^.]+$/, '') || 'photo';
+      files.push(new File([blob], `${p.id}_${stem}.${ext}`, { type: mime }));
+      total += blob.size;
+    } catch (_) { failed++; }
+  }
+  return { files, failed, count: photos.length };
 }
 
 async function shareProperty(event, id) {
@@ -1413,10 +1476,7 @@ async function shareProperty(event, id) {
     <div class="share-menu-title">🔗 مشاركة العقار</div>
     <div class="share-menu-subtitle">${esc(p.id)} — ${esc(p.propertyName || p.owner || p.type || '')}</div>
     <button class="share-menu-item share-menu-primary" id="smSharePhotos" style="margin-bottom:4px">
-      <span class="share-menu-ico">📸</span><span><b>مشاركة جميع الصور</b><small>يرسل كل الصور للواتساب أو أي تطبيق</small></span>
-    </button>
-    <button class="share-menu-item share-menu-primary" id="smWa" style="margin-top:4px">
-      <span class="share-menu-ico">💬</span><span><b>إرسال عبر واتساب</b><small>مع نص ملخص العقار</small></span>
+      <span class="share-menu-ico">📸</span><span><b>مشاركة جميع الصور</b><small>يفتح قائمة المشاركة: واتساب، تيليجرام، أو أي تطبيق</small></span>
     </button>
     <button class="share-menu-item" id="smShare">
       <span class="share-menu-ico">📤</span><span><b>مشاركة رابط الصور</b><small>يفتح صورًا كاملة بدون كلمة مرور</small></span>
@@ -1445,9 +1505,6 @@ async function shareProperty(event, id) {
     } else {
       copyText(text);
     }
-  });
-  menu.querySelector('#smWa').addEventListener('click', () => {
-    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
   });
   menu.querySelector('#smCopy').addEventListener('click', () => copyText(url));
 
@@ -1522,16 +1579,44 @@ function updateSelBar() {
 
 async function waSelected() {
   const lines = [];
+  const files = [];
   for (const id of selected) {
     const p = properties.find(x => x.id === id);
     if (!p) continue;
-    const url = await shareUrlOf(id);
-    lines.push(describe(p, ''));
-    if (url) lines.push(url);
-    lines.push('');
+    lines.push(describeForShare(p) + '\n');
+    const got = await collectPhotoFiles(p);
+    if (got && got.files) files.push(...got.files);
+    if (files.length >= 30) break;
   }
+  if (!files.length) { toast('📂 لا توجد صور في المحدد'); return; }
   const text = lines.join('\n');
-  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  if (filesShareable(files)) {
+    try {
+      await navigator.share({
+        title: 'عقارات TerraFlow',
+        text,
+        files
+      });
+      toast(`✅ تمت مشاركة ${files.length} صورة`);
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+  }
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: 'عقارات TerraFlow',
+        text
+      });
+      toast('✅ فُتحت نافذة المشاركة');
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+  }
+  copyText(text);
+  window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
 }
 
 async function copySelectedLinks() {

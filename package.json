@@ -11,7 +11,10 @@
     "api": "node apps/api/src/server.js",
     "import": "node packages/ingest/src/index.js",
     "watch": "node packages/ingest/src/index.js --watch",
-    "check": "node --check apps/api/src/server.js && node --check packages/ingest/src/index.js && node --check packages/ai/src/index.js"
+    "check": "node --check apps/api/src/server.js && node --check apps/api/src/app.js && node --check apps/api/src/config.js && node --check apps/api/src/auth.js && node --check apps/api/src/media.js && node --check apps/api/src/images.js && node --check apps/api/src/multipart.js && node --check apps/api/src/photoTree.js && node --check apps/api/src/routes/admin.js && node --check apps/api/src/routes/gallery.js && node --check apps/api/src/routes/photo.js && node --check apps/api/src/routes/share.js && node --check apps/api/src/routes/sync.js && node --check apps/api/src/store/branches.js && node --check apps/api/src/store/manualMatches.js && node --check apps/api/src/store/overrides.js && node --check apps/api/src/store/properties.js && node --check apps/api/src/store/shareTokens.js && node --check apps/api/src/store/syncLog.js && node --check apps/api/src/store/trash.js && node --check packages/ingest/src/index.js && node --check packages/ai/src/index.js",
+    "test": "node --test --test-force-exit test/unit/*.test.js",
+    "smoke": "node test/smoke.js",
+    "verify": "npm run check && npm test"
   },
   "engines": {
     "node": ">=18"

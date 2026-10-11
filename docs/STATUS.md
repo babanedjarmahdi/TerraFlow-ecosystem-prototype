@@ -86,6 +86,8 @@ across re-imports, and an optional hybrid LLM review aid.
 
 | Date | What | Files |
 |---|---|---|
+| (today) | **v52 — fix photo-card clickability.** `renderPhotoGallery`/`updateMainPhoto` referenced an **undefined `src`** (leftover from the blur-up change), so opening any property **with photos** (273 of 1215) threw a `ReferenceError` and the detail modal never appeared — those cards looked non-clickable. Pointed the "⬇ ويب" download at the `md` variant (`${md}`). | `apps/web/public/app.js`, `apps/web/public/index.html` |
+| (today) | **v51 — JPEG variants + native share + gallery sort-by-date.** Photo variants switched WebP→JPEG (`sm 400` / `md 800` / `lg 1600`, `mozjpeg`, flattened); share button now opens the OS share sheet sending **originals** plus property info only (no owner/phone, no downloads); slideshow blur-up + `md` preload; gallery now renders **newest-first by `dateAdded`** (falls back to folder/listed date); also removed phantom `qaa-latn` keyboard (`HKCU\Keyboard Layout\Preload` `00002000` + its Substitute). Smoke 22/22, syntax OK. | `apps/web/public/app.js`, `apps/web/public/index.html`, `apps/api/src/images.js`, `apps/api/src/routes/{photo,share}.js`, `docs/*` |
 | (today) | **Design polish (dark premium)** — converted remaining hardcoded light colors: gradient `.btn-primary` + glow hover, `--accent-grad` button text `#04121a`, branch active → `--accent-light`, dark scrollbar (`scrollbar-color` + thin webkit), `.no-photos-placeholder` dark gradient, edit-focus glow → cyan, `.internal-notes` border dark-amber, added `--input-bg`/`--accent-soft` to `:root`, folder-search input dark + focus ring. Added `docs/STATUS.md`. Server restarted (PID 18340) serving new static; `/login` 200 with logo, `/style.css` 200 dark vars. | `apps/web/public/style.css`, `docs/STATUS.md` |
 | (today) | **Restructure executed (Pragmatic)** — moved `server.js` → `apps/api/src/server.js` (added `ROOT`, static serves `apps/web/public/`), `public/*` → `apps/web/public/`, `import.js`→`packages/ingest/src/index.js`, `llm.js`→`packages/ai/src/index.js`; rewrote root `package.json` v0.2.0 (workspaces, scripts) + `@terraflow/ai`/`@terraflow/ingest`; scripts to `scripts/`; docs `README.md`, `docs/ARCHITECTURE.md`, `docs/DATA_MODEL.md`, `docs/API.md`, `docs/DESIGN.md`. Gallery server new path PID 18768, health verified. | structure, docs |
 | (earlier) | **Folder-at-creation task** — full + tested: `POST /api/properties` optional `photosDir` (validated, releases prior claimant, `matchManual:true`, durable pin); add modal "📁 مجلد الصور (اختياري)" + "اختر مجلد"; `addPropertyFolder` state, `_pickerContext`, `openAddFolderPicker`, mode-aware `renderFolderPicker`/`assignFolder`; `.folder-picked` CSS. API-tested: created `N1` exclusive claim; cleaned fully (238→237 props, manual-matches empty). | `apps/api/src/server.js`, `apps/web/public/{index.html,app.js,style.css}` |
@@ -95,6 +97,9 @@ across re-imports, and an optional hybrid LLM review aid.
 ## 3. In progress (current)
 
 - ✅ **Design + restructure complete.**
+- ✅ **JPEG variants + native-share + sort-by-date shipped (v51)** — see Done log.
+- 🔄 **Cache warm**: `photo-migrate.js` warmed sm/md ≈7464 and lg ≈7153 of ~7594;
+  any remaining `lg` is generated on demand by `ensureVariant`.
 - 🔄 **Ready to commit** — next step is to ask the user how to scope the commit
   (dedicated gallery repo vs. the parent `CRM_PRO` repo) and create it under the
   name **"TerraFlow Gallery"** (keep `data/` + `.env` git-ignored).

@@ -16,12 +16,13 @@ start "TerraFlow-Server" /min node apps\api\src\server.js
 timeout /t 2 /nobreak >nul
 
 :already
+for /f "usebackq delims=" %%U in (`powershell -NoProfile -Command "try { (Get-Content -Raw 'data\gallery-config.json' | ConvertFrom-Json).publicUrl } catch { '' }"`) do set PUBLIC_URL=%%U
+if "%PUBLIC_URL%"=="" set PUBLIC_URL=http://localhost:3001
 echo.
 echo ============================================================
 echo   TerraFlow Gallery is running.
 echo   Local:    http://localhost:3001   (login: data\auth.json)
-echo   Public:   https://novel-recruiting-suspended-assumed.trycloudflare.com
-echo             (Cloudflare tunnel - use if ngrok shows ERR_NGROK_725)
+echo   Public:   %PUBLIC_URL%
 echo ============================================================
 echo.
 pause

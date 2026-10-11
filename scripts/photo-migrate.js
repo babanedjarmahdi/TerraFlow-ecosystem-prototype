@@ -124,7 +124,7 @@ async function main() {
   });
   await Promise.all(workers);
 
-  // Verification pass: every produced variant must be a readable webp.
+  // Verification pass: every produced variant must be a readable jpeg.
   let verified = 0, verifyBad = 0;
   const sharp = require('sharp');
   for (const f of todo) {
@@ -133,7 +133,7 @@ async function main() {
       if (!fs.existsSync(file) || fs.statSync(file).size === 0) { if (fs.existsSync(file)) verifyBad++; continue; }
       try {
         const m = await sharp(file).metadata();
-        if (m.format === 'webp' && m.width > 0 && m.height > 0) verified++;
+        if (m.format === 'jpeg' && m.width > 0 && m.height > 0) verified++;
         else verifyBad++;
       } catch (_) { verifyBad++; }
     }
@@ -172,7 +172,7 @@ async function main() {
   console.log(`│  failed:               ${stats.failed}`);
   console.log(`│  variants written:     sm=${produced.sm} md=${produced.md} lg=${produced.lg}`);
   console.log(`│  derived cache bytes:  ${res.writtenMB} MB`);
-  console.log(`│  verified (valid webp):${verified}`);
+  console.log(`│  verified (valid jpeg):${verified}`);
   console.log(`│  verification issues:  ${verifyBad}`);
   console.log(`│  elapsed:              ${elapsedSec}s`);
   console.log('└─────────────────────────────────────────────────────');

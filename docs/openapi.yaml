@@ -1,0 +1,280 @@
+openapi: 3.0.3
+info:
+  title: TerraFlow Gallery API
+  version: 1.0.0
+  description: Internal real-estate gallery; cookie auth for humans, Bearer syncKey for branch agents.
+servers:
+  - url: http://localhost:3001
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: tf_session
+    syncKey:
+      type: http
+      scheme: bearer
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    Property:
+      type: object
+      properties:
+        id: { type: string }
+        branchId: { type: string }
+        type: { type: string }
+        status: { type: string, description: 'متوفر|محجوز|مباع|للإيجار|مؤرشف|متاح' }
+        owner: { type: string }
+        seller: { type: string }
+        propertyName: { type: string }
+        location: { type: string }
+        area: { type: number, nullable: true }
+        priceNum: { type: number, nullable: true }
+        visibility: { type: string, enum: [public, private] }
+        photosDir: { type: string, nullable: true }
+        coverPhoto: { type: string, nullable: true }
+    PropertyList:
+      type: array
+      items: { $ref: '#/components/schemas/Property' }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+security:
+  - cookieAuth: []
+paths:
+  /api/login:
+    post:
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [passcode]
+              properties:
+                passcode: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /api/properties:
+    get:
+      operationId: listProperties
+      responses:
+        '200':
+          description: Properties with cache-busting photoStamp
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PropertyList' }
+        '401': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createProperty
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, owner]
+      responses:
+        '201':
+          description: Created property
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Property' }
+        '400': { $ref: '#/components/responses/Error' }
+  /api/properties/{id}:
+    get:
+      operationId: getProperty
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Property
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Property' }
+        '404': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: updateProperty
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Updated property
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Property' }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteProperty
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: mode
+          in: query
+          required: false
+          schema: { type: string, enum: [front, db], default: front }
+      responses:
+        '200':
+          description: Deleted (moved to trash)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  id: { type: string }
+                  trash: { type: boolean }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/trash:
+    get:
+      operationId: listTrash
+      responses:
+        '200':
+          description: Trash entries with daysLeft
+  /api/trash/{id}/restore:
+    post:
+      operationId: restoreProperty
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Restored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  id: { type: string }
+        '404': { $ref: '#/components/responses/Error' }
+        '410': { $ref: '#/components/responses/Error' }
+  /api/photo/{propertyId}:
+    get:
+      operationId: coverPhoto
+      parameters:
+        - name: propertyId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: size
+          in: query
+          schema: { type: string, enum: [sm, md, lg], default: sm }
+      responses:
+        '200': { description: WebP cover, content: { image/webp: {} } }
+        '404': { description: No photos }
+  /api/photo/{propertyId}/{path}:
+    get:
+      operationId: photoVariant
+      parameters:
+        - name: propertyId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: path
+          in: path
+          required: true
+          schema: { type: string, description: 'relative subpath incl. slashes' }
+        - name: size
+          in: query
+          schema: { type: string, enum: [sm, md, lg], default: md }
+        - name: v
+          in: query
+          schema: { type: string, description: 'photo stamp → immutable caching' }
+      responses:
+        '200': { description: Optimized WebP, content: { image/webp: {} } }
+  /api/share/{propertyId}:
+    post:
+      operationId: createShare
+      parameters:
+        - name: propertyId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Share token + URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  url: { type: string }
+  /api/public/share/{token}:
+    get:
+      operationId: publicSharePayload
+      security: []
+      responses:
+        '200':
+          description: Public property details + file list
+        '404': { $ref: '#/components/responses/Error' }
+  /api/share/{token}:
+    get:
+      operationId: sharePage
+      security: []
+      responses:
+        '200': { description: Standalone Arabic gallery page }
+        '404': { description: Invalid or private link }
+  /api/branches:
+    get:
+      operationId: listBranches
+      responses:
+        '200':
+          description: Branches with property counts
+  /api/sync/batch:
+    post:
+      operationId: syncBatch
+      security:
+        - syncKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [branchId, properties]
+              properties:
+                branchId: { type: string }
+                branchName: { type: string }
+                properties:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+      responses:
+        '200':
+          description: '{ created, updated, nochange, deleted, errors, details }'
+        '400': { $ref: '#/components/responses/Error' }
+  /api/events:
+    get:
+      operationId: liveEvents
+      description: SSE stream; frame 'event: db'
+      responses:
+        '200': { description: text/event-stream }
